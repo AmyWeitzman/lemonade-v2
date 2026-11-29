@@ -22,6 +22,7 @@ import ChatIcon from '@mui/icons-material/Chat';
 import type { RootState } from '../../store';
 import NotificationBadge from '../../features/notifications/NotificationBadge';
 import { setChatOpen } from '../../features/messages/messagesSlice';
+import { cushionCurrency, useFinancialCushion } from '../../features/finances/useFinancialCushion';
 
 interface Props {
   onMenuClick: () => void;
@@ -104,9 +105,10 @@ function MiniPitcher({ fillPercent }: { fillPercent: number }) {
 export default function TopNavBar({ onMenuClick }: Props) {
   const navigate = useNavigate();
   const dispatch = useDispatch();
-  const { username, health, stress, money } = useSelector(
+  const { username, health, stress, money, playerId } = useSelector(
     (state: RootState) => state.auth,
   );
+  const { data: cushion, isError: cushionFailed } = useFinancialCushion(playerId, 15_000);
   const { pitcherLemons, pitcherGoal, unreadMessages } = useSelector(
     (state: RootState) => state.game,
   );
@@ -129,12 +131,26 @@ export default function TopNavBar({ onMenuClick }: Props) {
   const pitcherPercent =
     pitcherGoal > 0 ? Math.min((pitcherLemons / pitcherGoal) * 100, 100) : 0;
 
-  // Tooltip: loans + retirement only, bigger text, abbreviated numbers
+  const cushionStatus = cushion && (cushion.difference < 0 ? 'Deficit' : cushion.difference > 0 ? 'Surplus' : 'On target');
   const moneyTooltip = (
     <Stack spacing={0.75} sx={{ p: 0.5 }}>
       <Typography variant="body2" fontWeight={700}>
         💳 Loans: {abbrevNumber(loans)}
       </Typography>
+      {playerId && (
+        <Box>
+          <Typography variant="body2" fontWeight={700}>💰 Cushion</Typography>
+          <Stack sx={{ pl: 2 }}>
+            {cushion ? (
+              <>
+                <Typography variant="body2">Target: {cushionCurrency.format(cushion.target)}</Typography>
+                <Typography variant="body2">Current: {cushionCurrency.format(cushion.current)}</Typography>
+                <Typography variant="body2">{cushionStatus}: {cushionCurrency.format(Math.abs(cushion.difference))}</Typography>
+              </>
+            ) : <Typography variant="body2">{cushionFailed ? 'Unavailable' : 'Loading…'}</Typography>}
+          </Stack>
+        </Box>
+      )}
       <Typography variant="body2" fontWeight={700}>
         🌻 Retirement: {abbrevNumber(retirement)}
       </Typography>
@@ -217,7 +233,7 @@ export default function TopNavBar({ onMenuClick }: Props) {
         {/* Spacer between stress % and money chip */}
         <Box sx={{ width: 12, flexShrink: 0 }} />
 
-        {/* Money chip — shows abbreviated amount, tooltip shows loans + retirement */}
+        {/* Money chip — tooltip shows loans, the projected cushion, and retirement */}
         <Tooltip title={moneyTooltip} arrow>
           <Chip
             label={abbrevNumber(money)}

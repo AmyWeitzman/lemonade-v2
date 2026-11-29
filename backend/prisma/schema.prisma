@@ -76,6 +76,7 @@ model Player {
   projectedIncome   Float @default(0)
   unpaidLeavePayReduction Float @default(0)
   retirementSavings Float @default(0)
+  financialCushionLevel Int @default(3)
   collegeFund       Float @default(0)
 
   // Attributes
@@ -105,6 +106,8 @@ model Player {
   // Relationships
   maritalStatus String  @default("single") // 'single' | 'married' | 'divorced'
   spouse        Json?   // Spouse object (denormalized for performance)
+  expectedBabies Int @default(0)
+  birthDueYear Int?
 
   // Parent contributions (set at init)
   parentContributions Json @default("{}")

@@ -44,6 +44,9 @@ import { getMandatoryExpensesTotal } from './expenses';
 import { checkJobHealthRequirement } from './jobs';
 import { annualEmploymentPay } from './actionTime';
 import { finalizeScheduledDivorce } from './divorce';
+import { COUCH_STRESS } from './housingRules';
+import { FAMILY_MEMBER_COST_FORMULAS } from './actionGuidanceRules';
+import { rollBirths } from './expectedBirths';
 
 type IO = Server<ClientToServerEvents, ServerToClientEvents, InterServerEvents, SocketData>;
 
@@ -341,6 +344,9 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
 
     // a. Increment age
     const newAge = player.age + 1;
+    const dueBabies = player.birthDueYear !== null && player.birthDueYear <= session.currentYear + 1
+      ? player.expectedBabies : 0;
+    const newborns = dueBabies ? rollBirths(dueBabies, player.age) : 0;
 
     // b. Restore temporary health debt at year start
     const healthState: MutableHealthState = {
@@ -356,8 +362,10 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
     const newHealth = Math.max(0, healthState.health - healthLoss);
     const newMaxHealth = healthState.maxHealth;
 
-    // c. Reset stress
-    const newStress = divorce?.settlement.stressAdded ?? 0;
+    // c. Reset stress and apply the new year's housing stress.
+    const activeHousingRecord = player.housingOwnerships.find((h) => h.endAge === null);
+    const onCouch = activeHousingRecord?.housing?.type === 'couch';
+    const newStress = Math.min(100, (divorce?.settlement.stressAdded ?? 0) + (onCouch ? COUCH_STRESS : 0));
 
     // d. Retirement check — mark player retired at 65 (Req 15.5)
     const isNowRetired = player.isRetired || newAge >= 65;
@@ -522,8 +530,6 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
     }
 
     // e5. Couch-surfing: increment the lifetime counter and warn on the last year.
-    const activeHousingRecord = player.housingOwnerships.find((h) => h.endAge === null);
-    const onCouch = activeHousingRecord?.housing?.type === 'couch';
     const prevCouchYears =
       (player as unknown as { couchSurfYearsUsed?: number }).couchSurfYearsUsed ?? 0;
     const newCouchSurfYearsUsed = onCouch ? prevCouchYears + 1 : prevCouchYears;
@@ -1011,7 +1017,10 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
           where: {
             playerId: player.id,
             year: session.currentYear,
-            action: { category: { array_contains: 'family' } },
+            action: { OR: [
+              { category: { array_contains: 'family' } },
+              { costFormula: { in: FAMILY_MEMBER_COST_FORMULAS }, name: { not: 'Spend Money on Grandkids' } },
+            ] },
           },
         });
         const familyActionCount = familyActionsThisYear.reduce((sum, ah) => sum + ah.count, 0);
@@ -1103,6 +1112,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
         where: { id: player.id },
         data: {
           age: newAge,
+          ...(dueBabies ? { expectedBabies: 0, birthDueYear: null } : {}),
           health: newHealth,
           maxHealth: newMaxHealth,
           temporaryHealthDebt: 0,
@@ -1175,6 +1185,9 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
       for (const cu of childUpdates) {
         await tx.child.update({ where: { id: cu.id }, data: { age: cu.age } });
       }
+      if (newborns) {
+        await tx.child.createMany({ data: Array.from({ length: newborns }, () => ({ playerId: player.id, age: 0, isAdopted: false })) });
+      }
 
       // Update pets
       for (const pu of petUpdates) {
@@ -1203,6 +1216,11 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
         });
       }
     });
+
+    if (dueBabies) {
+      const { notifyBirthResult } = await import('./notifications');
+      await notifyBirthResult(player.id, { born: newborns, stillborn: dueBabies - newborns, miscarried: 0 }, io);
+    }
 
     // Death probability check — 20% chance of dying when health <= 5% (Req 16.6)
     // Run after the transaction so the updated health is persisted first.

@@ -19,9 +19,9 @@ import { getIO } from '../socket';
 import { sendNotification } from '../lib/yearCycle';
 import { DIVORCE_ACTION, getDivorceQuote } from '../lib/divorce';
 import { executeActions } from './actions';
+import { TRY_FOR_CHILD_ACTION } from '../lib/expectedBirths';
 import {
   executeMarriage,
-  tryForChild,
   checkAdoptionEligibility,
   calculateAdoptionAvailableYear,
   generateChildAge,
@@ -307,69 +307,11 @@ router.post(
     }
 
     const { gameSessionId } = result.data;
-    const player = req.player!;
 
     try {
-      if (player.maritalStatus !== 'married') {
-        res.status(400).json({ error: 'Player must be married to try for a child' });
-        return;
-      }
-
-      if (player.age > 45) {
-        res.status(400).json({ error: 'Player must be age 45 or younger to try for a child' });
-        return;
-      }
-
-      const childResult = tryForChild({ playerAge: player.age });
-
-      if (childResult.success) {
-        // Add newborn child
-        const child = await prisma.child.create({
-          data: {
-            playerId: player.id,
-            age: 0,
-            isAdopted: false,
-          },
-        });
-
-        await sendNotification(
-          player.id,
-          {
-            type: 'success',
-            category: 'family',
-            title: 'Congratulations! A New Baby!',
-            message: 'You have welcomed a new baby into your family!',
-          },
-          getIO(),
-        );
-
-        res.status(201).json({ success: true, child, stressAdded: 0 });
-      } else {
-        // Failure: +2% stress
-        const newStress = Math.min(100, player.stress + childResult.stressAdded);
-        await prisma.player.update({
-          where: { id: player.id },
-          data: { stress: newStress },
-        });
-
-        await sendNotification(
-          player.id,
-          {
-            type: 'info',
-            category: 'family',
-            title: 'Failed to Conceive',
-            message: 'You were not able to conceive this year. +2% stress.',
-          },
-          getIO(),
-        );
-
-        getIO().to(`game:${gameSessionId}`).emit('playerStateChanged', {
-          playerId: player.id,
-          changes: { stress: newStress },
-        });
-
-        res.json({ success: false, stressAdded: childResult.stressAdded });
-      }
+      const action = await prisma.action.findUniqueOrThrow({ where: { name: TRY_FOR_CHILD_ACTION } });
+      req.body = { gameSessionId, checkoutKind: 'express', actions: [{ actionId: action.id, timeBlocks: action.minTimeBlocks }] };
+      await executeActions(req, res);
     } catch (err) {
       console.error('[relationships/child]', err);
       res.status(500).json({ error: 'Internal server error' });

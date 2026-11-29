@@ -229,6 +229,7 @@ interface Props {
   ) => void;
   /** True while any express checkout is in flight (disables the button) */
   expressCheckingOut?: boolean;
+  expressCheckoutPending?: boolean;
   onRemoveFromCart: (id: string) => void;
   /** Called when the PTO split changes for an item already in the cart */
   onUpdateCartPto?: (actionId: string, timeBlocks: number, ptoBlocks: number) => void;
@@ -259,6 +260,7 @@ export default function ActionCard({
   onAddToCart,
   onExpressCheckout,
   expressCheckingOut = false,
+  expressCheckoutPending = false,
   onRemoveFromCart,
   onUpdateCartPto,
   expressError, optionsOpen = false, onOpenOptions, onCloseOptions,
@@ -272,6 +274,7 @@ export default function ActionCard({
   const SINGULAR_ACTIONS = [
     'Get Housing', 'Get Transportation', 'Get Childcare', 'Pursue Education',
     'Get CPR Certification', 'Change Major', 'Apply for Scholarships',
+    'Try to Have Child',
   ];
   const needsCartConfig = NEEDS_CART_CONFIG.includes(action.name);
   const needsEducation = action.name === 'Pursue Education' || action.name === 'Change Major';
@@ -483,23 +486,24 @@ export default function ActionCard({
   };
 
   const checkoutButtons = (selection?: CheckoutSelection, inDialog = true) => {
-    const disabled = isBlocked || expressCheckingOut || (needsCartConfig && !selection) || (needsEducation && !selection?.educationProgramId);
+    const disabled = isBlocked || (needsCartConfig && !selection) || (needsEducation && !selection?.educationProgramId);
+    const expressPending = expressCheckoutPending || expressCheckingOut;
     const buttonSx = inDialog ? undefined : { flex: '1 1 0', fontSize: '0.8rem' };
     return <Stack direction="row" useFlexGap flexWrap="wrap" justifyContent={inDialog ? 'flex-end' : 'space-between'}
       spacing={inDialog ? 3 : 1.5} sx={{ width: inDialog ? 'auto' : '100%' }}>
-      {action.executionType !== 'cart' && <Button size="small" variant="contained" disabled={disabled}
+      {action.executionType !== 'cart' && <Button size="small" variant="contained" disabled={disabled || expressPending}
         onClick={() => handleExpress(selection)}
         startIcon={expressCheckingOut ? <CircularProgress size={12} color="inherit" /> : <BoltIcon />}
         sx={{ ...buttonSx, bgcolor: '#ffd54f', color: '#333', fontWeight: 700,
           '&:hover': { bgcolor: '#ffca28' },
           '&.Mui-disabled': {
-            bgcolor: inDialog ? 'action.disabledBackground' : '#fff9c4',
-            color: inDialog ? 'action.disabled' : '#aaa',
+             bgcolor: expressPending && !disabled ? '#ffd54f' : inDialog ? 'action.disabledBackground' : '#fff9c4',
+             color: expressPending && !disabled ? '#333' : inDialog ? 'action.disabled' : '#aaa',
           },
         }}>
         {expressCheckingOut ? 'Processing…' : inDialog ? 'Express Checkout' : 'Express'}
       </Button>}
-      {action.executionType !== 'express' && <Button size="small" variant="contained" disabled={disabled}
+      {action.executionType !== 'express' && <Button size="small" variant="contained" disabled={disabled || expressCheckingOut}
         startIcon={<AddShoppingCartIcon />} onClick={() => handleAdd(selection)} sx={buttonSx}>Add to Cart</Button>}
     </Stack>;
   };
@@ -766,7 +770,7 @@ export default function ActionCard({
           </Typography>
           {configurable ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', mt: 1 }}>
-              <Button size="small" variant="outlined" sx={{ fontSize: '0.8rem' }} disabled={expressCheckingOut} onClick={() => { setEducation({}); onOpenOptions?.(); }}>View Options</Button>
+               <Button size="small" variant="outlined" sx={{ fontSize: '0.8rem' }} disabled={expressCheckoutPending || expressCheckingOut} onClick={() => { setEducation({}); onOpenOptions?.(); }}>View Options</Button>
             </Box>
           ) : checkoutOptions}
 

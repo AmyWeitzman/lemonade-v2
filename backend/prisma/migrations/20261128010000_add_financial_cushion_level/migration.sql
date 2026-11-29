@@ -1,0 +1,1 @@
+ALTER TABLE "players" ADD COLUMN "financialCushionLevel" INTEGER NOT NULL DEFAULT 3;

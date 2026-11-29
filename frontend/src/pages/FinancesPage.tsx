@@ -22,6 +22,7 @@ import LoanManagement from '../features/finances/LoanManagement';
 import RetirementPanel from '../features/finances/RetirementPanel';
 import ExpensePaymentFlow from '../features/finances/ExpensePaymentFlow';
 import TaxSummary from '../features/finances/TaxSummary';
+import { financialCushionKey } from '../features/finances/useFinancialCushion';
 import type {
   FinancialSummaryData,
   ExpensesData,
@@ -123,6 +124,7 @@ export default function FinancesPage() {
     queryClient.invalidateQueries({ queryKey: ['finances', playerId] });
     queryClient.invalidateQueries({ queryKey: ['financesExpenses'] });
     queryClient.invalidateQueries({ queryKey: ['financesForecast'] });
+    queryClient.invalidateQueries({ queryKey: financialCushionKey(playerId) });
   };
 
   if (!gameSessionId) {
@@ -205,7 +207,7 @@ export default function FinancesPage() {
       </Stack>
 
       {/* Forecast banner */}
-      {forecastData && (
+      {forecastData && !yearComplete && (
         <ForecastBanner forecast={forecastData} />
       )}
 
@@ -373,7 +375,7 @@ function ForecastBanner({ forecast }: { forecast: ForecastData }) {
       </Typography>
       <Typography variant="body2">
         {!canAfford
-          ? `You cannot cover this year's expenses (${fmt(forecast.estimatedTotal)}) with available funds (${fmt(forecast.currentMoney + forecast.projectedIncome)}). Consider a loan or retirement withdrawal.`
+          ? `You cannot cover this year's expenses (${fmt(forecast.forecast.totalExpenses)}) with available funds (${fmt(forecast.forecast.availableFunds)}). Consider a loan or retirement withdrawal.`
           : `After expenses you'll have ${fmt(remainingFunds)} remaining.${stressImpact > 0 ? ` This will add +${stressImpact}% stress.` : ''}`}
       </Typography>
     </Alert>

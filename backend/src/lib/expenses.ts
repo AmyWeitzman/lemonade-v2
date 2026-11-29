@@ -184,14 +184,15 @@ function calculateChronicConditionCosts(player: PlayerForExpenses, healthcareMul
 }
 
 async function calculatePendingRetirementWithdrawalPenalty(playerId: string, currentYear: number): Promise<number> {
-  const penaltyTransaction = await prisma.retirementTransaction.findFirst({
+  const penalties = await prisma.retirementTransaction.aggregate({
     where: {
       playerId,
       year: currentYear,
       type: 'penalty',
     },
+    _sum: { amount: true },
   });
-  return penaltyTransaction?.amount ?? 0;
+  return penalties._sum.amount ?? 0;
 }
 
 function calculateTuition(player: PlayerForExpenses): number {
@@ -441,23 +442,21 @@ export async function calculateMandatoryExpenses(
   };
 }
 
-/**
- * Convenience wrapper: fetch a player + their session and return the total
- * mandatory expenses. Used by the Actions-page recommendations and the year
- * cycle, which don't otherwise load the full financial picture.
- */
+export const expensePlayerInclude = {
+  loans: true,
+  children: true,
+  pets: { where: { isAlive: true } },
+  employments: { where: { isActive: true }, include: { job: true } },
+  educations: { where: { isActive: true }, include: { program: true } },
+  housingOwnerships: { where: { endAge: null }, include: { housing: true }, orderBy: { createdAt: 'desc' }, take: 1 },
+  vehicleOwnerships: { where: { endAge: null }, include: { vehicle: true } },
+} as const;
+
+/** Fetch the total mandatory expenses for the player's current year. */
 export async function getMandatoryExpensesTotal(playerId: string): Promise<number> {
   const player = await prisma.player.findUnique({
     where: { id: playerId },
-    include: {
-      loans: true,
-      children: true,
-      pets: { where: { isAlive: true } },
-      employments: { where: { isActive: true }, include: { job: true } },
-      educations: { where: { isActive: true }, include: { program: true } },
-      housingOwnerships: { where: { endAge: null }, include: { housing: true }, orderBy: { createdAt: 'desc' }, take: 1 },
-      vehicleOwnerships: { where: { endAge: null }, include: { vehicle: true } },
-    },
+    include: expensePlayerInclude,
   });
   if (!player) return 0;
   const session = await prisma.gameSession.findUnique({
