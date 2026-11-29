@@ -1,4 +1,6 @@
 import { prisma } from './prisma';
+import type { Prisma } from '@prisma/client';
+import { readGoodDeedResponses } from './goodDeeds';
 import { remainingActionTime, schoolBreakAllowance } from './actionTime';
 import { calculateTimeBlocks, type ChildcarePlan, type PlayerTimeBlockInput } from './timeBlocks';
 
@@ -22,15 +24,21 @@ export interface BudgetPlayer {
   pets: PlayerTimeBlockInput['pets'];
 }
 
-export async function getActionTimeBudget(player: BudgetPlayer, year: number) {
-  const { _sum } = await prisma.actionHistory.aggregate({
+export async function getActionTimeBudget(player: BudgetPlayer & { gameSessionId: string }, year: number, db: Prisma.TransactionClient = prisma) {
+  const { _sum } = await db.actionHistory.aggregate({
     where: { playerId: player.id, year },
     _sum: { activityBlocks: true, schoolBreakBlocks: true, ptoBlocks: true, unpaidBlocks: true },
   });
+  const deedEvents = await db.cardEvent.findMany({
+    where: { year, player: { gameSessionId: player.gameSessionId }, card: { isGoodDeedOpportunity: true } },
+    select: { goodDeedResponses: true },
+  });
+  const deedBlocks = deedEvents.reduce((sum, event) => sum + readGoodDeedResponses(event.goodDeedResponses)
+    .reduce((blocks, response) => blocks + (response.playerId === player.id ? response.timeBlocks ?? 0 : 0), 0), 0);
   const active = player.employments.filter((e) => e.isActive);
   const paidUsed = _sum.ptoBlocks ?? 0;
   const unpaidUsed = _sum.unpaidBlocks ?? 0;
-  const usedActivity = _sum.activityBlocks ?? 0;
+  const usedActivity = (_sum.activityBlocks ?? 0) + deedBlocks;
   const usedBreak = _sum.schoolBreakBlocks ?? 0;
   const base = calculateTimeBlocks({
     ...player,

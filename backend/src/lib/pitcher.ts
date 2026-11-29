@@ -5,6 +5,7 @@
  * Requirements: Req 7
  */
 
+import type { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { getIO } from '../socket';
 import { emitToGame } from '../socket/events';
@@ -59,28 +60,31 @@ export async function addLemons(
 ): Promise<void> {
   if (amount <= 0) return;
 
-  const session = await prisma.gameSession.findUnique({
-    where: { id: sessionId },
-    select: { pitcherContributionsByPlayer: true },
-  });
-  if (!session) throw new Error(`Session ${sessionId} not found`);
-
-  const contributions = (session.pitcherContributionsByPlayer ?? {}) as Record<string, number>;
-  contributions[playerId] = (contributions[playerId] ?? 0) + amount;
-
-  await prisma.$transaction([
-    prisma.player.update({
+  await prisma.$transaction(async (tx) => {
+    await tx.player.update({
       where: { id: playerId },
       data: { totalLemonsEarned: { increment: amount } },
-    }),
-    prisma.gameSession.update({
-      where: { id: sessionId },
-      data: {
-        pitcherCurrentLemons: { increment: amount },
-        pitcherContributionsByPlayer: contributions,
-      },
-    }),
-  ]);
+    });
+    await adjustPitcherLemons(tx, sessionId, playerId, amount);
+  });
+}
+
+export async function adjustPitcherLemons(tx: Prisma.TransactionClient, sessionId: string, playerId: string, delta: number) {
+  // Update the row first so concurrent contributions cannot overwrite the JSON totals.
+  const session = await tx.gameSession.update({
+    where: { id: sessionId },
+    data: { pitcherCurrentLemons: { increment: delta } },
+    select: { pitcherCurrentLemons: true, pitcherYearlyGoal: true, pitcherContributionsByPlayer: true },
+  });
+  const contributions = (session.pitcherContributionsByPlayer ?? {}) as Record<string, number>;
+  return tx.gameSession.update({
+    where: { id: sessionId },
+    data: {
+      pitcherCurrentLemons: Math.max(0, session.pitcherCurrentLemons),
+      pitcherContributionsByPlayer: { ...contributions, [playerId]: Math.max(0, (contributions[playerId] ?? 0) + delta) },
+    },
+    select: { pitcherCurrentLemons: true, pitcherYearlyGoal: true },
+  });
 }
 
 // ─── recalculatePitcherGoal ───────────────────────────────────────────────────

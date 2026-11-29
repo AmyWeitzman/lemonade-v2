@@ -12,6 +12,7 @@ import { Snackbar, Alert } from '@mui/material';
 import type { RootState } from '../../store';
 import { setGameState } from './gameSlice';
 import { clearCart } from '../actions/actionsSlice';
+import { goodDeedsKey } from './GoodDeeds';
 
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL ?? 'http://localhost:3001';
 
@@ -31,7 +32,21 @@ export default function GameEventsListener() {
     if (!token || !gameSessionId) return;
 
     const socket = io(SOCKET_URL, { auth: { token } });
-    socket.emit('joinGame', { gameSessionId });
+    const refreshGoodDeeds = () => { void queryClient.invalidateQueries({ queryKey: goodDeedsKey(gameSessionId) }); };
+    socket.on('connect', () => {
+      socket.emit('joinGame', { gameSessionId });
+      refreshGoodDeeds();
+    });
+    socket.on('goodDeedOpportunity', refreshGoodDeeds);
+    const onLemonsChanged = ({ totalLemons, pitcherGoal }: { totalLemons: number; pitcherGoal: number }) => {
+      dispatch(setGameState({ pitcherLemons: totalLemons, pitcherGoal }));
+      void queryClient.invalidateQueries({ queryKey: ['pitcher', gameSessionId] });
+    };
+    socket.on('lemonAdded', onLemonsChanged);
+    socket.on('lemonRemoved', onLemonsChanged);
+    socket.on('playerStateChanged', ({ playerId: changed }: { playerId: string }) => {
+      if (changed === playerId) refreshGoodDeeds();
+    });
 
     const onYearStarted = (payload: YearStartedPayload) => {
       dispatch(setGameState({ currentYear: payload.year }));

@@ -28,7 +28,7 @@ import {
   type CartItem,
 } from '../features/actions/actionsSlice';
 import { setPlayerStats } from '../features/auth/authSlice';
-import { addLemon } from '../features/game/gameSlice';
+import { setGameState } from '../features/game/gameSlice';
 import ActionCard from '../features/actions/ActionCard';
 import ActionFilters from '../features/actions/ActionFilters';
 import TimeBlockVisualizer from '../features/actions/TimeBlockVisualizer';
@@ -300,6 +300,8 @@ export default function ActionsPage() {
     divorceScheduled?: CheckoutResult['divorceScheduled'];
     success: boolean;
     lemonsEarned: number;
+    pitcherLemons?: number;
+    pitcherGoal?: number;
     healthChange: { temporary: number; permanent: number };
     stressChange: number;
     skillGains: Record<string, number>;
@@ -323,9 +325,7 @@ export default function ActionsPage() {
 
     const newMoney = data.newMoney ?? money - data.totalCost;
     dispatch(setPlayerStats({ money: newMoney }));
-    for (let i = 0; i < data.lemonsEarned; i++) {
-      dispatch(addLemon());
-    }
+    if (data.pitcherLemons !== undefined) dispatch(setGameState({ pitcherLemons: data.pitcherLemons, pitcherGoal: data.pitcherGoal }));
 
     setCheckoutResult({
       expectedBabies: data.expectedBabies,
@@ -582,7 +582,7 @@ export default function ActionsPage() {
                 <Box>
                   <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ mb: 0.75 }}>🤝 Good Deed Actions</Typography>
                   <Typography variant="body2" color="text.secondary">
-                    Actions marked <b>Good Deed</b> build goodwill in the community and may unlock bonus lemon rewards or future opportunities. Worth doing when you have spare time blocks.
+                  Actions marked <b>Good Deed</b> earn their usual lemons times your good-deed multiplier. Every five completed good deeds increases that multiplier by one.
                   </Typography>
                 </Box>
                 <Box>

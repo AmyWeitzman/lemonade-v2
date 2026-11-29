@@ -14,6 +14,7 @@ import SideNavDrawer from './SideNavDrawer';
 import BottomNavBar from './BottomNavBar';
 import ChatPanel from '../../features/messages/ChatPanel';
 import GameEventsListener from '../../features/game/GameEventsListener';
+import GoodDeeds from '../../features/game/GoodDeeds';
 import { useNavPreferences } from '../../hooks/useNavPreferences';
 import type { RootState } from '../../store';
 import { setPlayerStats } from '../../features/auth/authSlice';
@@ -107,6 +108,7 @@ export default function AppShell({ children }: Props) {
           overflow: 'auto',
         }}
       >
+        {gameSessionId && playerId && <GoodDeeds key={`${gameSessionId}:${playerId}`} gameSessionId={gameSessionId} playerId={playerId} />}
         {children}
       </Box>
 

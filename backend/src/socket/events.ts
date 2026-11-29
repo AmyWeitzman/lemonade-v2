@@ -136,8 +136,7 @@ export interface CardDrawnEvent {
 
 export interface GoodDeedOpportunityEvent {
   fromPlayerId: string;
-  cardId: string;
-  lemonReward: number;
+  cardEventId: string;
 }
 
 export interface NotificationEvent {
@@ -211,6 +210,7 @@ export interface ServerToClientEvents {
   yearStarted: (payload: YearStartedEvent) => void;
   /** A lemon was added to the pitcher */
   lemonAdded: (payload: LemonAddedEvent) => void;
+  lemonRemoved: (payload: LemonAddedEvent) => void;
   /** Pitcher goal or state changed */
   pitcherUpdated: (payload: PitcherUpdatedEvent) => void;
   /** A card was drawn for a player */

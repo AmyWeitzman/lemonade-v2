@@ -20,6 +20,7 @@ import { sendNotification } from '../lib/yearCycle';
 import { DIVORCE_ACTION, getDivorceQuote } from '../lib/divorce';
 import { executeActions } from './actions';
 import { TRY_FOR_CHILD_ACTION } from '../lib/expectedBirths';
+import { rewardCompletedAdoption } from '../lib/goodDeeds';
 import {
   executeMarriage,
   checkAdoptionEligibility,
@@ -402,18 +403,9 @@ router.post(
       if (ageGroup !== '0-2') {
         const childAge = generateChildAge(ageGroup as AdoptionAgeGroup);
 
-        const child = await prisma.child.create({
-          data: {
-            playerId: player.id,
-            age: childAge,
-            isAdopted: true,
-          },
-        });
-
-        await prisma.adoptionApplication.update({
-          where: { id: application.id },
-          data: { status: 'completed', completedYear: session.currentYear },
-        });
+        const completed = await completeAdoption(application.id, player.id, gameSessionId, session.currentYear, childAge);
+        if (!completed) { res.status(409).json({ error: 'Adoption was already completed.' }); return; }
+        const { child, lemonsEarned } = completed;
 
         await sendNotification(
           player.id,
@@ -429,6 +421,7 @@ router.post(
         res.status(201).json({
           application,
           child,
+          lemonsEarned,
           availableYear,
           message: 'Adoption finalized this year.',
         });
@@ -461,6 +454,24 @@ router.post(
 );
 
 // ─── POST /api/relationships/adopt/accept ────────────────────────────────────
+
+async function completeAdoption(applicationId: string, playerId: string, sessionId: string, year: number, childAge: number) {
+  const completed = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.adoptionApplication.updateMany({
+      where: { id: applicationId, playerId, status: 'available' },
+      data: { status: 'completed', completedYear: year },
+    });
+    if (!claimed.count) return null;
+    const child = await tx.child.create({ data: { playerId, age: childAge, isAdopted: true } });
+    return { child, reward: await rewardCompletedAdoption(tx, sessionId, playerId, childAge) };
+  });
+  if (!completed) return null;
+  const { child, reward } = completed;
+  if (reward) getIO().to(`game:${sessionId}`).emit('lemonAdded', {
+    playerId, lemonsAdded: reward.lemons, totalLemons: reward.pitcher.pitcherCurrentLemons, pitcherGoal: reward.pitcher.pitcherYearlyGoal,
+  });
+  return { child, lemonsEarned: reward?.lemons ?? 0 };
+}
 
 router.post(
   '/adopt/accept',
@@ -514,22 +525,8 @@ router.post(
 
       const childAge = generateChildAge(application.childAgeGroup as AdoptionAgeGroup);
 
-      const child = await prisma.$transaction(async (tx) => {
-        const newChild = await tx.child.create({
-          data: {
-            playerId: player.id,
-            age: childAge,
-            isAdopted: true,
-          },
-        });
-
-        await tx.adoptionApplication.update({
-          where: { id: application.id },
-          data: { status: 'completed', completedYear: session.currentYear },
-        });
-
-        return newChild;
-      });
+      const completed = await completeAdoption(application.id, player.id, gameSessionId, session.currentYear, childAge);
+      if (!completed) { res.status(409).json({ error: 'Adoption was already completed.' }); return; }
 
       await sendNotification(
         player.id,
@@ -543,7 +540,7 @@ router.post(
       );
 
       res.status(201).json({
-        child,
+        ...completed,
         message: application.childAgeGroup === '0-2'
           ? 'Adoption accepted. Will be finalized next year.'
           : 'Adoption finalized.',
