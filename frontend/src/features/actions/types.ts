@@ -65,6 +65,7 @@ export interface PTOInfo {
 }
 
 export interface CheckoutResult {
+  expectedBabies?: number;
   educationProgramName?: string;
   divorceScheduled?: {
     score: number;

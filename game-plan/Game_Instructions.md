@@ -812,8 +812,7 @@
   - **CPR certification if just expired (if job requires it)**  
 - **Recommended actions**  
   - **Stress**  
-    - **If high stress (\>= 70%), recommend actions that reduce stress**  
-    - **If high stress (\>= 70%), do not recommend actions that increase stress**  
+    - **At 85% stress or higher, recommend actions that reduce stress**
   - **Health**  
     - **If low health (\<= 40%), recommend actions that increase health**  
   - **Job actions (recommend eligible ones if they’ve done one in that job category)**  

@@ -26,9 +26,10 @@ import {
   applyRetirementInterest,
   calculateExpenseForecast,
   calculateCreditLimit,
+  PENALTY_FREE_RETIREMENT_AGE,
   sumLoanBalances,
 } from '../lib/financials';
-import { getRequiredActions } from '../lib/actionRequirements';
+import { getHouseholdVehicles, getRequiredActions } from '../lib/actionRequirements';
 import { getActionTimeBudget } from '../lib/actionTimeBudget';
 import type { ParentContributions } from '../lib/playerInit';
 import { calculateMandatoryExpenses } from '../lib/expenses';
@@ -145,7 +146,7 @@ const collegeFundSchema = z.object({
 
 // ─── GET /api/finances/:playerId ──────────────────────────────────────────────
 
-router.get('/:playerId', authorize, async (req: Request, res: Response): Promise<void> => {
+async function getFinancialSummary(req: Request, res: Response): Promise<void> {
   const { playerId } = req.params;
   const gameSessionId = req.query.gameSessionId as string | undefined;
 
@@ -241,7 +242,7 @@ router.get('/:playerId', authorize, async (req: Request, res: Response): Promise
     console.error('[finances/summary]', err);
     res.status(500).json({ error: 'Internal server error' });
   }
-});
+}
 
 // ─── POST /api/finances/loan ──────────────────────────────────────────────────
 
@@ -531,7 +532,7 @@ router.post(
         return;
       }
 
-      const isEarlyWithdrawal = player.age < 65;
+      const isEarlyWithdrawal = player.age < PENALTY_FREE_RETIREMENT_AGE;
       const penaltyAmount = isEarlyWithdrawal ? amount * 0.1 : 0;
       const newRetirementBalance = player.retirementSavings - amount;
 
@@ -634,24 +635,14 @@ router.get('/expenses', authorize, async (req: Request, res: Response): Promise<
 
     const expenses = await calculateMandatoryExpenses(player, session);
 
-    // Check for pending early withdrawal penalties
-    const pendingPenalties = await prisma.retirementTransaction.findMany({
-      where: {
-        playerId: player.id,
-        type: 'penalty',
-        year: session.currentYear,
-      },
-    });
-    const pendingPenaltyTotal = pendingPenalties.reduce((sum, p) => sum + p.amount, 0);
-
     const availableFunds = player.money + player.projectedIncome - player.unpaidLeavePayReduction;
-    const canAfford = availableFunds + player.retirementSavings >= expenses.total + pendingPenaltyTotal;
+    const canAfford = availableFunds + player.retirementSavings >= expenses.total;
 
     res.json({
       expenses: expenses.breakdown,
-      total: expenses.total,
-      pendingPenalties: pendingPenaltyTotal,
-      grandTotal: expenses.total + pendingPenaltyTotal,
+      total: expenses.total - expenses.retirementWithdrawalPenalty,
+      pendingPenalties: expenses.retirementWithdrawalPenalty,
+      grandTotal: expenses.total,
       availableFunds,
       retirementSavings: player.retirementSavings,
       canAfford,
@@ -705,6 +696,10 @@ router.post(
       const pc = fullPlayer.parentContributions as ParentContributions | null;
       const activeHousing = fullPlayer.housingOwnerships[0];
       const stillRequired = getRequiredActions({
+        player: fullPlayer,
+        household: fullPlayer,
+        householdVehicles: getHouseholdVehicles(fullPlayer),
+        activeHousingLimits: activeHousing?.housing,
         currentYear: session.currentYear,
         activeHousingType: (activeHousing?.housing as { type?: string } | undefined)?.type ?? null,
         parentMaxAge: pc ? pc.maxParentAge : undefined,
@@ -728,12 +723,7 @@ router.post(
       }
       const expenses = await calculateMandatoryExpenses(fullPlayer, session);
 
-      // Check for pending penalties from prior early withdrawals
-      const pendingPenalties = await prisma.retirementTransaction.findMany({
-        where: { playerId: player.id, type: 'penalty', year: session.currentYear },
-      });
-      const pendingPenaltyTotal = pendingPenalties.reduce((sum, p) => sum + p.amount, 0);
-      const grandTotal = expenses.total + pendingPenaltyTotal;
+      const grandTotal = expenses.total;
 
       const totalAllocated = fromMoney + fromRetirement;
 
@@ -764,7 +754,7 @@ router.post(
       }
 
       // Check if using retirement early (age < 65)
-      const isEarlyRetirementUse = fromRetirement > 0 && player.age < 65;
+      const isEarlyRetirementUse = fromRetirement > 0 && player.age < PENALTY_FREE_RETIREMENT_AGE;
       const earlyPenalty = isEarlyRetirementUse ? fromRetirement * 0.1 : 0;
 
       // Apply loan interest and update balances
@@ -963,25 +953,14 @@ router.get('/forecast', authorize, async (req: Request, res: Response): Promise<
       return;
     }
 
-    // Estimate next year expenses using current data as a proxy
+    // This forecast is shown alongside this year's expense payment flow.
     const expenses = await calculateMandatoryExpenses(player, session);
-
-    // Check for pending penalties next year
-    const pendingPenalties = await prisma.retirementTransaction.findMany({
-      where: {
-        playerId: player.id,
-        type: 'penalty',
-        year: session.currentYear + 1,
-      },
-    });
-    const pendingPenaltyTotal = pendingPenalties.reduce((sum, p) => sum + p.amount, 0);
-
     const forecast = calculateExpenseForecast({
       currentMoney: player.money,
-      projectedIncome: player.projectedIncome,
+      projectedIncome: player.yearComplete ? 0 : player.projectedIncome - player.unpaidLeavePayReduction,
       retirementSavings: player.retirementSavings,
-      mandatoryExpenses: expenses.total,
-      pendingRetirementPenalty: pendingPenaltyTotal,
+      age: player.age,
+      mandatoryExpenses: player.yearComplete ? 0 : expenses.total,
     });
 
     // Apply retirement interest projection
@@ -999,7 +978,7 @@ router.get('/forecast', authorize, async (req: Request, res: Response): Promise<
       retirementInterestNextYear: retirementInterestResult.interestEarned,
       estimatedExpenses: expenses.breakdown,
       estimatedTotal: expenses.total,
-      pendingPenalties: pendingPenaltyTotal,
+      pendingPenalties: expenses.retirementWithdrawalPenalty,
       forecast,
     });
   } catch (err) {
@@ -1132,6 +1111,8 @@ router.post(
     }
   },
 );
+
+router.get('/:playerId', authorize, getFinancialSummary);
 
 export default router;
 

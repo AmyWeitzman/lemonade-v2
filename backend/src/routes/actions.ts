@@ -15,13 +15,11 @@ import { prisma } from '../lib/prisma';
 import { authorize } from '../middleware/authorize';
 import { validatePlayerAlive } from '../middleware/validatePlayerAlive';
 import { getIO } from '../socket';
-import { calculateTimeBlocks } from '../lib/timeBlocks';
 import { getActionTimeBudget } from '../lib/actionTimeBudget';
 import { COUCH_STRESS, COUCH_MOVING_BLOCKS } from '../lib/housingRules';
 import { expandCheckoutBlocks } from '../lib/checkoutBlocks';
 import { prepareEducationChange } from '../lib/educationCheckout';
-import type { EduProgramRow } from '../lib/education';
-import { unpaidLeavePay, validateTimeOff, type ActionBlockSplit } from '../lib/actionTime';
+import { annualEmploymentPay, unpaidLeavePay, validateTimeOff, type ActionBlockSplit } from '../lib/actionTime';
 import { DIVORCE_ACTION, getDivorceQuote, quoteDivorceAction } from '../lib/divorce';
 import { attemptCardDrawForYear } from '../lib/cards';
 import {
@@ -35,23 +33,29 @@ import {
   PlayerForEligibility,
   ActionHistoryRecord,
 } from '../lib/actions';
-import { grantCertification, checkCertificationExpiry } from '../lib/certifications';
+import { grantCertification, checkCertificationExpiry, hasCertification } from '../lib/certifications';
 import { acquireHousing } from '../lib/housingActions';
 import { acquireVehicle } from '../lib/vehicleActions';
 import {
   GET_HOUSING_ACTION,
   GET_TRANSPORT_ACTION,
+  isAcquisitionAction,
   resolveGetHousing,
   resolveGetTransportation,
   type ResolveHousingResult,
   type ResolveVehicleResult,
 } from '../lib/acquisitionActions';
-import type { HousingRow } from '../lib/housing';
-import type { VehicleRow } from '../lib/vehicles';
+import { calculateAnnualHousingCosts, type HousingRow, type HomeImprovement } from '../lib/housing';
+import { calculateAnnualVehicleCosts, hasMechanicBenefit, type VehicleRow } from '../lib/vehicles';
+import { checkJobEligibility, checkBikeRestriction, getJobBenefits, type JobRow } from '../lib/jobs';
+import { checkEduEligibility, type EduProgramRow } from '../lib/education';
+import { HIGH_STRESS_THRESHOLD, isPerFamilyMemberAction } from '../lib/actionGuidanceRules';
 import type { InflationRates } from '../lib/inflation';
 import type { ParentContributions } from '../lib/playerInit';
-import { getRequiredActions, type RequiredAction } from '../lib/actionRequirements';
-import { getMandatoryExpensesTotal } from '../lib/expenses';
+import { getCapacityIssues, getHouseholdVehicles, getRequiredActions, type RequiredAction } from '../lib/actionRequirements';
+import { rollConception, TRY_FOR_CHILD_ACTION } from '../lib/expectedBirths';
+import { notifyConceptionResult } from '../lib/notifications';
+import { getFinancialCushion } from '../lib/financialCushion';
 import { Prisma } from '@prisma/client';
 
 const router = Router();
@@ -175,11 +179,15 @@ function computeRequiredActions(player: FullPlayer, currentYear: number): Requir
   return getRequiredActions({
     currentYear,
     activeHousingType: activeHousing?.housing?.type ?? null,
+    activeHousingLimits: activeHousing?.housing,
+    household: player,
+    householdVehicles: getHouseholdVehicles(player),
     parentMaxAge: pc ? pc.maxParentAge : undefined,
     age: player.age,
     couchSurfYearsUsed:
       (player as unknown as { couchSurfYearsUsed?: number }).couchSurfYearsUsed ?? 0,
     hasVehicle: player.vehicleOwnerships.some((o) => o.endAge === null && !o.isSpouseVehicle),
+    player,
   });
 }
 
@@ -193,46 +201,6 @@ async function getCheapestRentAnnual(): Promise<number> {
     (m, r) => Math.min(m, r.rentPerYear ?? Number.POSITIVE_INFINITY),
     Number.POSITIVE_INFINITY,
   );
-}
-
-function getAvailableTimeBlocks(player: FullPlayer): number {
-  const p = asExtended(player);
-  const spouse = p.spouse as {
-    jobId?: string | null;
-    isJobPartTime?: boolean;
-    educationProgramId?: string | null;
-    isEduPartTime?: boolean;
-  } | null;
-
-  const breakdown = calculateTimeBlocks({
-    employments: p.employments.map((e) => ({
-      isActive: e.isActive,
-      isPartTime: e.isPartTime,
-      ptoUsed: 0,
-      chosenLocation: e.chosenLocation,
-      job: { timeBlocks: e.job.timeBlocks },
-    })),
-    educations: p.educations.map((e) => ({
-      isActive: e.isActive,
-      isPartTime: e.isPartTime,
-      graduated: e.graduated,
-    })),
-    children: p.children.map((c) => ({ age: c.age })),
-    pets: p.pets.map((pt) => ({ isAlive: pt.isAlive })),
-    playerHousingLocation: p.location,
-    playerHousingType: p.housingOwnerships.find((h) => h.endAge === null)?.housing?.type,
-    spouse: spouse
-      ? {
-          jobId: spouse.jobId ?? null,
-          isJobPartTime: spouse.isJobPartTime ?? false,
-          educationProgramId: spouse.educationProgramId ?? null,
-          isEduPartTime: spouse.isEduPartTime ?? false,
-        }
-      : null,
-    childcarePlan: p.childcarePlan as Parameters<typeof calculateTimeBlocks>[0]['childcarePlan'],
-  });
-
-  return breakdown.activities;
 }
 
 function calculateLemonsEarned(
@@ -265,11 +233,14 @@ function calculateStressDelta(
   action: ActionRow,
   timeBlocks: number,
   effectsOverride?: Record<string, unknown>,
+  leaveBlocks = 0,
 ): number {
   const effects = effectsOverride ?? ((action.effects ?? {}) as Record<string, unknown>);
   let stress = 0;
   if (typeof effects.stress === 'number') stress += effects.stress;
   if (typeof effects.stressPerBlock === 'number') stress += effects.stressPerBlock * timeBlocks;
+  if (typeof effects.stressPerTrip === 'number') stress += effects.stressPerTrip;
+  if (typeof effects.stressPerPTOBlock === 'number') stress += effects.stressPerPTOBlock * leaveBlocks;
   return stress;
 }
 
@@ -542,7 +513,7 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
 
     const annotated = actions.map((a) => {
       const eligResult = a.name === DIVORCE_ACTION && divorce.reason
-        ? { eligible: false, reasons: [divorce.reason] } : checkActionEligibility(a, eligPlayer);
+         ? { eligible: false, reasons: [divorce.reason] } : checkCheckoutEligibility(a, player, eligPlayer);
       const cost = calculateActionCost({
         action: a,
         timeBlocks: a.minTimeBlocks,
@@ -634,7 +605,7 @@ router.get('/search', authorize, async (req: Request, res: Response): Promise<vo
         const annotated = actions.map((row) => {
           const a = quoteDivorceAction(row, divorce);
           const eligResult = a.name === DIVORCE_ACTION && divorce.reason
-            ? { eligible: false, reasons: [divorce.reason] } : checkActionEligibility(a, eligPlayer);
+            ? { eligible: false, reasons: [divorce.reason] } : checkCheckoutEligibility(a, player, eligPlayer);
           const cost = calculateActionCost({
             action: a,
             timeBlocks: a.minTimeBlocks,
@@ -727,6 +698,8 @@ async function validateCart(req: Request, res: Response): Promise<void> {
       const errors: string[] = [];
       const resolvedHousing: Array<Extract<ResolveHousingResult, { housing: HousingRow }>> = [];
       const resolvedVehicles: Array<Extract<ResolveVehicleResult, { vehicle: VehicleRow }>> = [];
+      const requiredActions = computeRequiredActions(player, currentYear);
+      const upgradeNames = new Set([...requiredActions, ...getBirthUpgradeAdvice(player, currentYear)].map((action) => action.actionName));
 
       for (const actionId of actionIds) {
         const action = actions.find((a) => a.id === actionId);
@@ -760,7 +733,7 @@ async function validateCart(req: Request, res: Response): Promise<void> {
           errors.push(`${action.name}: an option must be selected`);
         }
 
-        const eligResult = checkActionEligibility(action, eligPlayer);
+        const eligResult = checkCheckoutEligibility(action, player, eligPlayer);
         if (!eligResult.eligible) {
           errors.push(`${action.name}: ${eligResult.reasons[0]}`);
         }
@@ -813,7 +786,8 @@ async function validateCart(req: Request, res: Response): Promise<void> {
         const history = await prisma.actionHistory.findUnique({
           where: { playerId_actionId_year: { playerId: player.id, actionId, year: currentYear } },
         });
-        const freqError = checkFrequencyLimit(action, history as ActionHistoryRecord | null, qty);
+        const needsUpgrade = isAcquisitionAction(action.name) && upgradeNames.has(action.name);
+        const freqError = checkFrequencyLimit(action, needsUpgrade ? null : history as ActionHistoryRecord | null, qty);
         if (freqError) errors.push(freqError);
 
         const cost = resolveCartItemCost(action, { selectedOption }, {
@@ -830,7 +804,6 @@ async function validateCart(req: Request, res: Response): Promise<void> {
       }
 
       // Reserve time blocks for required actions not yet in the cart.
-      const requiredActions = computeRequiredActions(player, currentYear);
       const cartActionNames = new Set(
         actionIds.map((id) => actions.find((a) => a.id === id)?.name).filter(Boolean) as string[],
       );
@@ -911,6 +884,102 @@ router.post('/cart/validate', authorize, validateCart);
 // ─── GET /api/actions/recommended ────────────────────────────────────────────
 // Lightweight "you should probably do this" list for the Actions page.
 
+async function findFinancialOptions(player: FullPlayer, currentYear: number, inflationRates: InflationRates[]): Promise<string[]> {
+  const options: string[] = [];
+  const activeJobs = player.employments.filter((e) => e.isActive);
+  const currentPay = activeJobs.reduce((sum, e) => sum + annualEmploymentPay(e.currentSalary, e.isPartTime, e.isSeasonal), 0);
+  if (!player.isRetired) {
+    const jobs = (await prisma.job.findMany({ where: { baseSalary: { gt: 0 } } })) as unknown as JobRow[];
+    const candidate = { ...player, skills: player.skills as Record<string, number>, traits: player.traits as Record<string, number>,
+      certifications: Array.isArray(player.certifications) ? player.certifications.flatMap((cert) => {
+        if (typeof cert === 'string') return [cert];
+        if (cert && typeof cert === 'object' && !Array.isArray(cert) && typeof cert.type === 'string' && hasCertification(player, cert.type, currentYear)) {
+          return [cert.type, cert.type.toUpperCase()];
+        }
+        return [];
+      }) : [] };
+    const otherJobs = jobs.filter((job) => !activeJobs.some((e) => e.jobId === job.id));
+    const openBlocks = 40 - activeJobs.reduce((sum, e) => {
+      const blocks = e.isSeasonal ? Math.ceil(e.job.timeBlocks / 4) : e.job.timeBlocks;
+      return sum + (e.isPartTime ? Math.ceil(blocks / 2) : blocks);
+    }, 0);
+    const reachableJobs = otherJobs.filter((job) =>
+      !checkBikeRestriction(job.location === 'both' ? player.location : job.location, player.location, player.vehicleOwnerships));
+    if (reachableJobs.some((job) => {
+      const canAddJob = openBlocks >= (job.partTime ? Math.ceil(job.timeBlocks / 2) : job.timeBlocks) &&
+        (job.partTime || getJobBenefits(job.benefits, job).canBeSecondJob);
+      return (canAddJob || annualEmploymentPay(job.baseSalary, !job.fullTime, false) > currentPay) &&
+        checkJobEligibility(job, candidate).eligible;
+    })) options.push('Find a Job');
+
+    if (!player.educations.some((e) => e.isActive && !e.graduated)) {
+      const graduated = new Set(player.educations.filter((e) => e.graduated).map((e) => e.programId));
+      const degreeIds = new Set(reachableJobs.flatMap((job) => {
+        const ids = job.requirements?.educationIds ?? [];
+        return annualEmploymentPay(job.baseSalary, !job.fullTime, false) > currentPay && !ids.some((id) => graduated.has(id)) ? ids : [];
+      }));
+      if (degreeIds.size) {
+        const programs = await prisma.educationProgram.findMany({ where: { id: { in: [...degreeIds] } } });
+        if (programs.some((program) => checkEduEligibility(program as unknown as EduProgramRow, candidate).eligible)) {
+          options.push('Pursue Education');
+        }
+      }
+    }
+  }
+
+  const home = player.housingOwnerships.find((ownership) => ownership.endAge === null);
+  if (home) {
+    const annualHousingCost = (housing: HousingRow, isRental: boolean, improvements: HomeImprovement[] = []) =>
+      calculateAnnualHousingCosts({ housing, isRental, occupants: getFamilySize(player), hasHomeInsurance: player.hasHomeInsurance, improvements }).total;
+    const currentCost = annualHousingCost(home.housing, home.isRental, (home.improvements as unknown as HomeImprovement[]) ?? []);
+    if (currentCost > 0) {
+      const [homes, cheapestRentAnnual] = await Promise.all([prisma.housing.findMany(), getCheapestRentAnnual()]);
+      const cheaper = homes.some((housing) => {
+        if (housing.id === home.housingId || annualHousingCost(housing, housing.isRental) >= currentCost) return false;
+        const location = housing.location === 'both' ? player.location : housing.location;
+        if (checkBikeRestriction(location, player.location, player.vehicleOwnerships)) return false;
+        return !('error' in resolveGetHousing({ housing, player, cheapestRentAnnual,
+          projectedIncome: player.projectedIncome, requestedLocation: location, inflationRates, currentYear }));
+      });
+      if (cheaper) options.push(GET_HOUSING_ACTION);
+    }
+  }
+
+  const ownership = player.vehicleOwnerships.find((v) => v.endAge === null && !v.isSpouseVehicle);
+  if (ownership) {
+    const isMechanic = hasMechanicBenefit(player);
+    const currentCost = calculateAnnualVehicleCosts(ownership.vehicle, ownership.yearsOwned, isMechanic).total;
+    if (currentCost > 0) {
+      const vehicles = await prisma.vehicle.findMany();
+      const cheaper = vehicles.some((vehicle) => vehicle.id !== ownership.vehicleId &&
+        calculateAnnualVehicleCosts(vehicle, 0, isMechanic).total < currentCost &&
+        !('error' in resolveGetTransportation({ vehicle, player })));
+      if (cheaper) options.push(GET_TRANSPORT_ACTION);
+    }
+  }
+  return options;
+}
+
+function getBirthUpgradeAdvice(player: FullPlayer, currentYear: number) {
+  if (player.birthDueYear !== currentYear + 1 || player.expectedBabies <= 0) return [];
+  const spouseLeaving = player.divorceEffectiveYear === currentYear + 1;
+  return getCapacityIssues({
+    household: player,
+    activeHousingLimits: player.housingOwnerships.find((h) => h.endAge === null)?.housing,
+    householdVehicles: getHouseholdVehicles(player, spouseLeaving),
+  }, { babies: player.expectedBabies, spouseLeaving });
+}
+
+function checkCheckoutEligibility(action: ActionRow, player: FullPlayer, eligibility: PlayerForEligibility) {
+  if (action.name === TRY_FOR_CHILD_ACTION) {
+    const reason = player.maritalStatus !== 'married' ? 'You must be married to try for a child.'
+      : player.age > 45 ? 'You must be 45 or younger to try for a child.'
+      : player.expectedBabies > 0 ? 'You’re already expecting a child.' : null;
+    if (reason) return { eligible: false, reasons: [reason] };
+  }
+  return checkActionEligibility(action, eligibility);
+}
+
 router.get('/recommended', authorize, async (req: Request, res: Response): Promise<void> => {
   const gameSessionId = req.query.gameSessionId as string | undefined;
   if (!gameSessionId) {
@@ -925,56 +994,76 @@ router.get('/recommended', authorize, async (req: Request, res: Response): Promi
     }
     const session = await prisma.gameSession.findUnique({
       where: { id: gameSessionId },
-      select: { currentYear: true },
+      select: { currentYear: true, inflationRates: true },
     });
     const currentYear = session?.currentYear ?? 0;
 
-    const recs: Array<{ actionName: string; reason: string; severity: 'info' | 'warning'; link: string }> = [];
+    const recs: Array<{ id: string; label: string; reason: string; actionNames: string[]; to?: string }> = [];
+    const catalog = await prisma.action.findMany() as unknown as ActionRow[];
+    const eligibility = buildEligibilityPlayer(player, currentYear);
+    const requiredNames = new Set(computeRequiredActions(player, currentYear).map((action) => action.actionName));
+    const eligible = catalog.filter((action) => !requiredNames.has(action.name) && checkActionEligibility(action, eligibility).eligible);
+    const birthAdvice = getBirthUpgradeAdvice(player, currentYear);
+    for (const { actionName, reason } of birthAdvice) {
+      if (!requiredNames.has(actionName) && catalog.some((action) => action.name === actionName)) {
+        recs.push({ id: `birth:${actionName}`, label: actionName, reason, actionNames: [actionName] });
+      }
+    }
+    const recommend = (id: string, label: string, reason: string, actions: ActionRow[]) => {
+      if (actions.length) recs.push({ id, label, reason, actionNames: actions.map((action) => action.name) });
+    };
 
-    // Required this year → strongly recommend.
-    for (const r of computeRequiredActions(player, currentYear)) {
-      recs.push({ actionName: r.actionName, reason: r.reason, severity: 'warning', link: '/actions' });
+    if (player.educations.some((education) => education.isActive && !education.graduated)) {
+      recommend('schoolwork', 'Academic Actions', 'Build skills and make progress while enrolled.',
+        eligible.filter((action) => (action.category as string[]).includes('schoolwork')));
     }
 
-    // No job + projected to end the year in the red → find a job.
-    const hasJob = player.employments.some((e) => e.isActive);
-    const spouse = player.spouse as { salary?: number } | null;
-    const spouseIncome = player.maritalStatus === 'married' ? (spouse?.salary ?? 0) : 0;
-    if (!hasJob && spouseIncome === 0) {
-      const mandatoryExpenses = await getMandatoryExpensesTotal(player.id);
-      const projectedEndOfYear = player.money + player.projectedIncome - mandatoryExpenses;
-      if (projectedEndOfYear < 1000) {
-        recs.push({
-          actionName: 'Find a Job',
-          reason:
-            projectedEndOfYear < 0
-              ? `After this year's expenses you're projected to be ${formatMoney(-projectedEndOfYear)} in the hole — you need income.`
-              : "Money will be tight after this year's expenses — a job would give you breathing room.",
-          severity: 'warning',
-          link: '/jobs',
-        });
+    if (player.stress >= HIGH_STRESS_THRESHOLD) {
+      const leaveAvailable = player.employments.reduce((sum, employment) =>
+        sum + (employment.isActive ? employment.ptoRemaining + (employment.isSeasonal ? 0 : employment.unpaidTimeOffRemaining) : 0), 0);
+      recommend('stress', 'Lower Stress', `Stress is ${Math.round(player.stress)}%. High stress can harm health.`, eligible.filter((action) => {
+        if (action.name === 'Relax') return false;
+        const leave = action.allowsPTO ? Math.min(leaveAvailable, action.minTimeBlocks) : 0;
+        return calculateStressDelta(action, action.minTimeBlocks) < 0 || calculateStressDelta(action, action.minTimeBlocks, undefined, leave) < 0;
+      }));
+    }
+
+    if (player.health <= 40) {
+      recommend('health', 'Improve Health', `Health is ${Math.round(player.health)}%. Build it back up.`, eligible.filter((action) => {
+        const { temporary, permanent } = calculateHealthDelta(action, action.minTimeBlocks);
+        return temporary + permanent > 0;
+      }));
+    }
+
+    const cushion = await getFinancialCushion(player.id);
+    if (cushion && cushion.difference < 0) {
+      const options = await findFinancialOptions(player, currentYear, (session?.inflationRates as unknown as InflationRates[]) ?? []);
+      const actionNames = eligible.filter((action) => options.includes(action.name)).map((action) => action.name);
+      const current = cushion.current < 0 ? `-${formatMoney(-cushion.current)}` : formatMoney(cushion.current);
+      recs.push({
+        id: 'finances',
+        label: 'Explore Financial Solutions',
+        reason: `Next year your financial cushion would be ${current}. Based on your target, it is recommended you earn ${formatMoney(-cushion.difference)}.`,
+        actionNames,
+        to: actionNames.length ? undefined : '/finances',
+      });
+    }
+
+    if (player.maritalStatus === 'married') {
+      const compatibility = await prisma.marriageCompatibility.findUnique({ where: { playerId: player.id } });
+      if (compatibility && Object.keys((compatibility.yearlyScores ?? {}) as object).length && compatibility.currentScore <= 5) {
+        recommend('family', 'Family Activities', `Compatibility is ${compatibility.currentScore}. Spend time together.`,
+          eligible.filter(isPerFamilyMemberAction));
       }
     }
 
     // Expired CPR → renew it (needed for some jobs and actions).
-    if (checkCertificationExpiry(player, currentYear).some((c) => c.type === 'cpr')) {
-      recs.push({
-        actionName: 'Get CPR Certification',
-        reason: 'Your CPR certification has expired — renew it to stay eligible for the jobs and actions that require it.',
-        severity: 'info',
-        link: '/actions',
-      });
-    }
-
-    // Idle activity blocks → relax (avoids wasting the year).
-    const availableBlocks = getAvailableTimeBlocks(player);
-    if (availableBlocks >= 4) {
-      recs.push({
-        actionName: 'Relax',
-        reason: `You have ${availableBlocks} unused time blocks — spend them on something before the year ends.`,
-        severity: 'info',
-        link: '/actions',
-      });
+    const cpr = eligible.filter((action) => action.name === 'Get CPR Certification');
+    if (cpr.length && !hasCertification(player, 'cpr', currentYear)) {
+      // Rollover removes expired CPR from the profile, so also check past renewals.
+      const previouslyCertified = checkCertificationExpiry(player, currentYear).some((c) => c.type === 'cpr') ||
+        await prisma.actionHistory.findFirst({ where: { playerId: player.id, actionId: cpr[0].id, year: { lt: currentYear } }, select: { actionId: true } });
+      if (previouslyCertified) recommend('cpr', 'Renew CPR', 'Restore access to jobs and actions that need CPR.', cpr);
     }
 
     res.json({ recommendations: recs });
@@ -1064,8 +1153,13 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       const historyMap = new Map(
         (historyRecords as unknown as ActionHistoryRecord[]).map((h) => [h.actionId, h]),
       );
+      const requiredActions = computeRequiredActions(player, currentYear);
+      const upgradeNames = new Set([...requiredActions, ...getBirthUpgradeAdvice(player, currentYear)].map((action) => action.actionName));
 
       const validationErrors: string[] = [];
+      if (cartItems.filter((item) => actionMap.get(item.actionId)?.name === TRY_FOR_CHILD_ACTION).length > 1) {
+        validationErrors.push('Try for a child one attempt at a time. You can try again if the attempt is unsuccessful.');
+      }
       if (educationItems.length > 1 || (educationItems.length && cartItems.length !== 1)) {
         validationErrors.push('Check out education changes separately.');
       } else if (educationItems.length === 1) {
@@ -1091,7 +1185,8 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       }
       for (const [aid, n] of perActionCount) {
         const action = actionMap.get(aid);
-        const freqError = action && checkFrequencyLimit(action, historyMap.get(aid) ?? null, n);
+        const needsUpgrade = action && isAcquisitionAction(action.name) && upgradeNames.has(action.name);
+        const freqError = action && checkFrequencyLimit(action, needsUpgrade ? null : historyMap.get(aid) ?? null, n);
         if (freqError) validationErrors.push(freqError);
       }
 
@@ -1108,7 +1203,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
           validationErrors.push(`${action.name} is not available with this checkout method.`);
         }
 
-        const eligResult = checkActionEligibility(action, eligPlayer);
+        const eligResult = checkCheckoutEligibility(action, player, eligPlayer);
         if (!eligResult.eligible) {
           validationErrors.push(`${action.name}: ${eligResult.reasons.join('; ')}`);
         }
@@ -1139,7 +1234,6 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       }
 
       // Reserve time blocks for required actions not being done in this checkout.
-      const requiredActions = computeRequiredActions(player, currentYear);
       const cartActionNames = new Set(
         cartItems.map((c) => actionMap.get(c.actionId)?.name).filter(Boolean) as string[],
       );
@@ -1253,6 +1347,9 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       let healthDeltaTemp = 0;
       let healthDeltaPerm = 0;
       let stressDelta = [...housingResolved.values()].some((r) => r.housing.type === 'couch') ? COUCH_STRESS : 0;
+      const triedForChild = dbActions.some((action) => action.name === TRY_FOR_CHILD_ACTION);
+      const expectedBabies = triedForChild ? rollConception(player.age) : 0;
+      if (triedForChild && !expectedBabies) stressDelta += 2;
       const skillGains: Record<string, number> = {};
       const traitGains: Record<string, number> = {};
 
@@ -1267,10 +1364,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         const { temporary, permanent } = calculateHealthDelta(action, tb, itemEffects);
         healthDeltaTemp += temporary;
         healthDeltaPerm += permanent;
-        stressDelta += calculateStressDelta(action, tb, itemEffects);
-        if (typeof itemEffects.stressPerPTOBlock === 'number') {
-          stressDelta += itemEffects.stressPerPTOBlock * (split.ptoBlocks + split.unpaidBlocks);
-        }
+        stressDelta += calculateStressDelta(action, tb, itemEffects, split.ptoBlocks + split.unpaidBlocks);
 
         const { skills, traits } = calculateAttributeGains(action, tb, itemEffects);
         for (const [k, v] of Object.entries(skills)) skillGains[k] = (skillGains[k] ?? 0) + v;
@@ -1457,6 +1551,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
           data: {
             money: { decrement: totalCost },
             unpaidLeavePayReduction: { increment: payReduction },
+            ...(expectedBabies ? { expectedBabies, birthDueYear: currentYear + 1 } : {}),
             ...(schedulesDivorce && !divorce.reason ? {
               divorceEffectiveYear: divorce.effectiveYear,
               divorceKeepSpouseVehicle: divorce.canChooseVehicle && divorceItem?.selectedOption === 'keep_spouse',
@@ -1487,6 +1582,9 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       // ── Broadcast WebSocket events ────────────────────────────────────────
 
       const io = getIO();
+      if (triedForChild) {
+        await notifyConceptionResult(player.id, (['not_pregnant', 'single', 'twins', 'triplets'] as const)[expectedBabies], io);
+      }
 
       if (totalLemonsEarned > 0) {
         const updatedSession = await prisma.gameSession.findUnique({
@@ -1555,6 +1653,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
 
       res.json({
         success: true,
+        ...(triedForChild ? { expectedBabies } : {}),
         lemonsEarned: totalLemonsEarned,
         healthChange: { temporary: healthDeltaTemp, permanent: healthDeltaPerm },
         stressChange: stressDelta,

@@ -81,10 +81,9 @@ export interface ExpenseForecastInput {
   currentMoney: number;
   projectedIncome: number;
   retirementSavings: number;
-  /** All mandatory expenses for next year (pre-calculated by caller) */
+  age: number;
+  /** All mandatory expenses for the forecast year (pre-calculated by caller) */
   mandatoryExpenses: number;
-  /** Early retirement withdrawal penalty owed next year (if any) */
-  pendingRetirementPenalty?: number;
 }
 
 export interface ExpenseForecastResult {
@@ -314,18 +313,24 @@ export function calculateAnnualHousingExpense(input: AnnualHousingCostInput): {
 
 // ─── Expense Forecast ─────────────────────────────────────────────────────────
 
+export const PENALTY_FREE_RETIREMENT_AGE = 65;
+
+export function accessibleRetirementSavings(age: number, balance: number): number {
+  return age >= PENALTY_FREE_RETIREMENT_AGE ? balance : 0;
+}
+
 /**
- * Project whether the player can afford next year's mandatory expenses (Req 40).
+ * Project whether the player can afford the forecast year's mandatory expenses (Req 40).
  *
- * Available funds = current money + projected income (+ retirement savings if retired).
+ * Available funds include retirement savings only when accessible without penalty.
  * Stress impact thresholds:
  *   remaining <= $1,000  → +5% stress
  *   remaining <= $5,000  → +3% stress
  *   remaining <= $10,000 → +1% stress
  */
 export function calculateExpenseForecast(input: ExpenseForecastInput): ExpenseForecastResult {
-  const availableFunds = input.currentMoney + input.projectedIncome;
-  const totalExpenses = input.mandatoryExpenses + (input.pendingRetirementPenalty ?? 0);
+  const availableFunds = input.currentMoney + input.projectedIncome + accessibleRetirementSavings(input.age, input.retirementSavings);
+  const totalExpenses = input.mandatoryExpenses;
   const remainingFunds = availableFunds - totalExpenses;
 
   let stressImpact = 0;

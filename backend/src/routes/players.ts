@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import { getFinancialCushion } from '../lib/financialCushion';
 import { authorize } from '../middleware/authorize';
 import { canStartWithParents } from '../lib/housingRules';
 import {
@@ -450,6 +451,45 @@ router.get('/:id/profile', authorize, async (req: Request, res: Response): Promi
     res.json({ player });
   } catch (err) {
     console.error('[players/profile]', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.get('/:id/financial-cushion', authorize, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const cushion = await getFinancialCushion(req.params.id, req.user!.userId);
+    if (!cushion) {
+      res.status(404).json({ error: 'Player not found' });
+      return;
+    }
+    res.json(cushion);
+  } catch (err) {
+    console.error('[players/financial-cushion]', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+const cushionPreferenceSchema = z.object({ level: z.number().int().min(1).max(5) });
+
+router.patch('/:id/financial-cushion', authorize, async (req: Request, res: Response): Promise<void> => {
+  const result = cushionPreferenceSchema.safeParse(req.body);
+  if (!result.success) {
+    res.status(400).json({ error: 'Choose a cushion level from 1 to 5.' });
+    return;
+  }
+  try {
+    const { level } = result.data;
+    const update = await prisma.player.updateMany({
+      where: { id: req.params.id, userId: req.user!.userId },
+      data: { financialCushionLevel: level },
+    });
+    if (!update.count) {
+      res.status(404).json({ error: 'Player not found' });
+      return;
+    }
+    res.json({ level });
+  } catch (err) {
+    console.error('[players/financial-cushion]', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

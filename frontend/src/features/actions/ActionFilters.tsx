@@ -8,7 +8,7 @@
 import {
   Box, Paper, Typography, Stack, FormControlLabel, Switch,
   Select, MenuItem, FormControl, InputLabel, TextField,
-  Collapse, IconButton, Divider,
+  Collapse, Divider, Button, ButtonBase,
 } from '@mui/material';
 import FilterListIcon from '@mui/icons-material/FilterList';
 import RestartAltIcon from '@mui/icons-material/RestartAlt';
@@ -49,18 +49,20 @@ interface Props {
   filters: Filters;
   onChange: (partial: Partial<Filters>) => void;
   onReset: () => void;
+  guidanceActive: boolean;
 }
 
-export default function ActionFilters({ filters, onChange, onReset }: Props) {
+export default function ActionFilters({ filters, onChange, onReset, guidanceActive }: Props) {
   const [open, setOpen] = useState(false);
 
   const activeCount = [
+    guidanceActive,
     filters.category,
     filters.maxCost !== null,
     filters.maxTimeBlocks !== null,
     filters.healthImpact,
     filters.stressImpact,
-    !filters.eligibleOnly,
+    filters.eligibleOnly,
     filters.goodDeed,
     filters.seniorDiscount,
     filters.ptoRequired,
@@ -75,10 +77,10 @@ export default function ActionFilters({ filters, onChange, onReset }: Props) {
         direction="row"
         alignItems="center"
         justifyContent="space-between"
-        sx={{ px: 2, py: 1.25, cursor: 'pointer' }}
-        onClick={() => setOpen((v) => !v)}
+        sx={{ px: 2, py: 1.25, gap: 1, flexWrap: 'wrap' }}
       >
-        <Stack direction="row" alignItems="center" spacing={1}>
+        <Stack component={ButtonBase} direction="row" alignItems="center" justifyContent="flex-start" spacing={1}
+          aria-expanded={open} onClick={() => setOpen((v) => !v)} sx={{ flex: 1 }}>
           <FilterListIcon fontSize="small" color="action" />
           <Typography variant="body2" fontWeight={600}>
             Filter & Sort
@@ -101,21 +103,11 @@ export default function ActionFilters({ filters, onChange, onReset }: Props) {
               {activeCount}
             </Box>
           )}
+          {open ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
         </Stack>
-        <Stack direction="row" alignItems="center" spacing={0.5}>
-          {activeCount > 0 && (
-            <IconButton
-              size="small"
-              onClick={(e) => { e.stopPropagation(); onReset(); }}
-              aria-label="Reset filters"
-            >
-              <RestartAltIcon fontSize="small" />
-            </IconButton>
-          )}
-          <IconButton size="small" aria-label={open ? 'Collapse filters' : 'Expand filters'}>
-            {open ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
-          </IconButton>
-        </Stack>
+        <Button size="small" startIcon={<RestartAltIcon fontSize="small" />} onClick={onReset}>
+          Clear Filters
+        </Button>
       </Stack>
 
       <Collapse in={open}>

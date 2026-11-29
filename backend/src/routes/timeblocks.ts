@@ -8,7 +8,7 @@ import {
   type ChildcarePlan,
   type PlayerTimeBlockInput,
 } from '../lib/timeBlocks';
-import { getRequiredActions } from '../lib/actionRequirements';
+import { getHouseholdVehicles, getRequiredActions } from '../lib/actionRequirements';
 import { getActionTimeBudget } from '../lib/actionTimeBudget';
 import type { ParentContributions } from '../lib/playerInit';
 
@@ -60,7 +60,7 @@ router.get('/:id/time-blocks', authorize, async (req: Request, res: Response): P
         children: true,
         pets: true,
         housingOwnerships: { where: { endAge: null }, include: { housing: true } },
-        vehicleOwnerships: { where: { endAge: null } },
+        vehicleOwnerships: { where: { endAge: null }, include: { vehicle: true } },
       },
     });
 
@@ -129,17 +129,20 @@ router.get('/:id/time-blocks', authorize, async (req: Request, res: Response): P
       select: { currentYear: true },
     });
     const pc = (player as unknown as { parentContributions?: ParentContributions | null }).parentContributions ?? null;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const activeHousing = (player as any).housingOwnerships?.[0];
+    const activeHousing = player.housingOwnerships[0];
     const requiredActions = getRequiredActions({
       currentYear: session?.currentYear ?? 0,
       activeHousingType: activeHousing?.housing?.type ?? null,
+      activeHousingLimits: activeHousing?.housing,
+      household: player,
+      householdVehicles: getHouseholdVehicles(player),
       parentMaxAge: pc ? pc.maxParentAge : undefined,
       age: player.age,
       couchSurfYearsUsed:
         (player as unknown as { couchSurfYearsUsed?: number }).couchSurfYearsUsed ?? 0,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       hasVehicle: ((player as any).vehicleOwnerships ?? []).some((o: any) => !o.isSpouseVehicle),
+      player,
     });
     const reservedBlocks = requiredActions.reduce((s, r) => s + r.blocks, 0);
     const actionTime = await getActionTimeBudget(player, session?.currentYear ?? 0);

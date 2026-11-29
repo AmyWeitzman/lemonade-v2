@@ -6,12 +6,12 @@
  *
  * Requirements: Req 8, Req 22
  */
-import { useState, useCallback, useRef, memo } from 'react';
+import { useState, useCallback, useEffect, useRef, memo } from 'react';
 import {
   Box, Typography, TextField, InputAdornment, Grid, Stack,
   Fab, Badge, Alert, Skeleton, Chip, Tooltip, FormControl,
   InputLabel, Select, MenuItem, Divider, CircularProgress, IconButton,
-  Collapse, Paper,
+  Collapse, Paper, Button,
 } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
@@ -32,7 +32,9 @@ import { addLemon } from '../features/game/gameSlice';
 import ActionCard from '../features/actions/ActionCard';
 import ActionFilters from '../features/actions/ActionFilters';
 import TimeBlockVisualizer from '../features/actions/TimeBlockVisualizer';
-import RecommendedActions from '../features/actions/RecommendedActions';
+import ActionGuidance, { type GuidanceItem } from '../features/actions/ActionGuidance';
+import FinancialCushionTip from '../features/actions/FinancialCushionTip';
+import { financialCushionKey } from '../features/finances/useFinancialCushion';
 import CartDrawer from '../features/actions/CartDrawer';
 import CheckoutResultModal from '../features/actions/CheckoutResultModal';
 import type { CheckoutSelection } from '../features/actions/ActionCard';
@@ -79,6 +81,9 @@ const DebouncedSearchInput = memo(function DebouncedSearchInput({
   const [value, setValue] = useState(initialValue);
   const [searching, setSearching] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const v = e.target.value;
@@ -136,12 +141,34 @@ export default function ActionsPage() {
   const dispatch = useDispatch();
   const queryClient = useQueryClient();
 
-  const { playerId, gameSessionId, money, health, stress } = useSelector((s: RootState) => s.auth);
+  const { userId, playerId, gameSessionId, money, health, stress } = useSelector((s: RootState) => s.auth);
   const { cart, favorites, filters, cartDrawerOpen } = useSelector((s: RootState) => s.actions);
 
   const [checkoutResult, setCheckoutResult] = useState<CheckoutResult | null>(null);
   const [resultModalOpen, setResultModalOpen] = useState(false);
-  const [tipsOpen, setTipsOpen] = useState(false);
+  const [tipsOverride, setTipsOverride] = useState<{ key: string; open: boolean }>();
+  const tipsKey = `lemonade:actions:tips-dismissed:${userId ?? playerId ?? 'guest'}`;
+  const tipsOpen = tipsOverride?.key === tipsKey ? tipsOverride.open : localStorage.getItem(tipsKey) !== 'true';
+  const [guidanceId, setGuidanceId] = useState<string | null>(null);
+  const [searchReset, setSearchReset] = useState(0);
+
+  const toggleTips = () => {
+    setTipsOverride({ key: tipsKey, open: !tipsOpen });
+    if (tipsOpen) localStorage.setItem(tipsKey, 'true');
+  };
+
+  const clearFilters = () => {
+    setGuidanceId(null);
+    dispatch(resetFilters());
+    setSearchReset((value) => value + 1);
+  };
+
+  const selectGuidance = (item: GuidanceItem) => {
+    clearFilters();
+    if (guidanceId !== item.id) {
+      setGuidanceId(item.id);
+    }
+  };
 
   // Search callback — only triggers API refetch, doesn't cause parent re-render
   const handleSearch = useCallback((value: string) => {
@@ -149,7 +176,7 @@ export default function ActionsPage() {
   }, [dispatch]);
 
   // ── Time blocks ────────────────────────────────────────────────────────────
-  const { data: tbData, isLoading: tbLoading } = useQuery({
+  const { data: tbData, isLoading: tbLoading, isError: tbError } = useQuery({
     queryKey: ['timeBlocks', playerId],
     queryFn: async () => {
       const { data } = await api.get(`/players/${playerId}/time-blocks`);
@@ -162,11 +189,35 @@ export default function ActionsPage() {
       } & PTOInfo;
     },
     enabled: !!playerId,
-    staleTime: 30_000,
+    refetchOnMount: 'always',
   });
 
+  const recommendations = useQuery({
+    queryKey: ['recommendedActions', gameSessionId],
+    queryFn: async () => (await api.get<{ recommendations: GuidanceItem[] }>('/actions/recommended', { params: { gameSessionId } })).data.recommendations,
+    enabled: !!gameSessionId,
+  });
+
+  // Required actions come from the same budget API used by the cart and the time tracker.
+  const requiredActions = tbData?.requiredActions ?? [];
+  const requiredGuidance = requiredActions.map(({ actionName, reason }): GuidanceItem => ({
+    id: `required:${actionName}`, label: actionName, reason, actionNames: [actionName],
+  }));
+  const requiredNames = new Set(requiredActions.map((action) => action.actionName));
+  const recommendedGuidance = (recommendations.data ?? []).flatMap((item) => {
+    const actionNames = item.actionNames?.filter((name) => !requiredNames.has(name) && name !== 'Relax') ?? [];
+    return actionNames.length || item.to ? [{ ...item, actionNames }] : [];
+  });
+  const relaxTip: GuidanceItem = { id: 'relax-tip', label: 'Relax', reason: '', actionNames: ['Relax'] };
+  const selectedGuidance = [...requiredGuidance, ...recommendedGuidance, relaxTip].find((item) => item.id === guidanceId);
+  const isRequiredGuidance = selectedGuidance?.id.startsWith('required:');
+  const guidedNames = selectedGuidance && new Set(selectedGuidance.actionNames.map((name) => name.trim().toLowerCase()));
+
   // ── Actions catalog ────────────────────────────────────────────────────────
-  const queryParams = gameSessionId ? buildQueryParams(filters, gameSessionId) : null;
+  // Guidance already supplies a vetted set of names. Fetch the catalog without
+  // the default eligibility gate so a separate, stale catalog response cannot
+  // hide the very cards the player selected (the card still shows eligibility).
+  const queryParams = gameSessionId ? buildQueryParams(selectedGuidance ? { ...filters, eligibleOnly: false } : filters, gameSessionId) : null;
 
   const { data: actionsData, isLoading: actionsLoading, isFetching: actionsFetching, isError } = useQuery({
     queryKey: ['actions', queryParams],
@@ -185,15 +236,10 @@ export default function ActionsPage() {
     ? allActions.filter((a) => a.name.toLowerCase().includes(searchTerm))
     : allActions;
   const displayedActions = searchedActions.filter((a) => {
+    if (guidedNames && !guidedNames.has(a.name.trim().toLowerCase())) return false;
     if (filters.favoritesOnly && !favorites.includes(a.id)) return false;
     return true;
   });
-
-  // ── Required actions (get housing / transportation) ──────────────────────────
-  // These are NOT auto-added to the cart anymore. They show in the Recommended
-  // Actions section and in the CartDrawer as a warning, with checkout disabled
-  // until the player adds them to the cart.
-  const requiredActions = tbData?.requiredActions ?? [];
 
   // ── Express acquisition picker (Get Housing / Get Transportation) ───────────
   const [optionsActionId, setOptionsActionId] = useState<string | null>(null);
@@ -249,6 +295,7 @@ export default function ActionsPage() {
 
   // ── Checkout ───────────────────────────────────────────────────────────────
   interface ExecuteResponse {
+    expectedBabies?: number;
     educationProgramName?: string;
     divorceScheduled?: CheckoutResult['divorceScheduled'];
     success: boolean;
@@ -266,6 +313,8 @@ export default function ActionsPage() {
     const healthDelta = (data.healthChange.temporary ?? 0) + (data.healthChange.permanent ?? 0);
 
     queryClient.invalidateQueries({ queryKey: ['actions'] });
+    queryClient.invalidateQueries({ queryKey: ['recommendedActions', gameSessionId] });
+    queryClient.invalidateQueries({ queryKey: financialCushionKey(playerId) });
     queryClient.invalidateQueries({ queryKey: ['timeBlocks'] });
     queryClient.invalidateQueries({ queryKey: ['cartValidation'] });
     for (const key of ['housing', 'playerHousing', 'vehicles', 'vehiclesOwned', 'playerBasic', 'education', 'educationCheckout', 'educationPrograms', 'playerEducation']) {
@@ -279,6 +328,7 @@ export default function ActionsPage() {
     }
 
     setCheckoutResult({
+      expectedBabies: data.expectedBabies,
       educationProgramName: data.educationProgramName,
       divorceScheduled: data.divorceScheduled,
       totalLemonsEarned: data.lemonsEarned,
@@ -374,6 +424,7 @@ export default function ActionsPage() {
     schoolBreakBlocks = 0,
     selection?: CheckoutSelection,
   ) => {
+    if (expressMutation.isPending) return;
     expressMutation.mutate({ ...selection, actionId: action.id, timeBlocks, ptoBlocks, selectedOption, quantity, unpaidBlocks, schoolBreakBlocks });
   }, [expressMutation]);
 
@@ -495,77 +546,115 @@ export default function ActionsPage() {
         />
       </Box>
 
-      {/* Recommended actions */}
-      <RecommendedActions />
-      {/* Tips & Guidance (collapsible) */}
+       {/* Tips & Guidance (collapsible) */}
       <Paper variant="outlined" sx={{ mb: 2, borderRadius: 2, bgcolor: 'rgba(255,255,255,0.7)' }}>
         <Box
           sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 2, py: 1.25, cursor: 'pointer', userSelect: 'none' }}
-          onClick={() => setTipsOpen((v) => !v)}
+           onClick={toggleTips}
           role="button"
           aria-expanded={tipsOpen}
         >
-          <Typography variant="body2" fontWeight={700}>💡 Tips & Guidance</Typography>
+           <Typography variant="body2" fontWeight={700} color="primary.main">💡 Tips & Guidance</Typography>
           <IconButton size="small" sx={{ p: 0 }}>
             {tipsOpen ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
           </IconButton>
         </Box>
         <Collapse in={tipsOpen}>
           <Divider />
-          <Box sx={{ px: 2, py: 1.5 }}>
-            <Grid container spacing={2}>
-              <Grid item xs={12} sm={6}>
-                <Typography variant="caption" fontWeight={700} color="primary.main" display="block" sx={{ mb: 0.5 }}>⚡ Express Checkout vs Add to Cart</Typography>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  <b>Add to Cart</b> saves your choices so you can review the plan before committing.
-                </Typography>
-                <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
-                  <b>Express Checkout</b> executes immediately. For actions with extra choices, use <b>View Options</b> to configure them first.
-                </Typography>
-              </Grid>
-              <Grid item xs={12} sm={6}>
-                <Typography variant="caption" fontWeight={700} color="success.main" display="block" sx={{ mb: 0.5 }}>🤝 Good Deed Actions</Typography>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  Actions marked <b>Good Deed</b> build goodwill in the community and may unlock bonus lemon rewards or future opportunities. Worth doing when you have spare time blocks.
-                </Typography>
-                <Typography variant="caption" fontWeight={700} color="info.main" display="block" sx={{ mb: 0.5, mt: 1 }}>👴 Senior Discount (Age 65+)</Typography>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  Players aged 65 and older automatically receive a discounted price on actions marked <b>Senior Discount</b>. The reduced cost is shown on the card.
-                </Typography>
-              </Grid>
-              <Grid item xs={12} sm={6}>
-                <Typography variant="caption" fontWeight={700} color="secondary.dark" display="block" sx={{ mb: 0.5 }}>🏖️ Paid Time Off (PTO)</Typography>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  To use PTO on an action, you must have a job that provides PTO benefits — not all jobs offer it. Check the Jobs page to see if your current role earns PTO. Actions that require PTO will only be available if you have PTO days remaining.
-                </Typography>
-              </Grid>
-              <Grid item xs={12} sm={6}>
-                <Typography variant="caption" fontWeight={700} color="warning.dark" display="block" sx={{ mb: 0.5 }}>📋 Action Restrictions to Keep in Mind</Typography>
-                <Stack direction="column" gap={0.5}>
-                  {[
-                    'Some actions require you to be enrolled in school - make sure to take advantage of them if you want while in school.',
-                    'Childcare-related actions become available once you have children.',
-                    'You will no longer be eligible for actions with a max age limit (e.g., Age ≤ 55) once you age out.',
-                    'Retirement unlocks new leisure actions and removes work-time constraints.',
-                  ].map((tip, i) => (
-                    <Typography key={i} variant="caption" color="text.secondary" display="block">• {tip}</Typography>
-                  ))}
-                </Stack>
-              </Grid>
-            </Grid>
-          </Box>
+          <Stack spacing={1.5} sx={{ px: 2, py: 1.5 }}>
+            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: 'repeat(2, minmax(0, 1fr))' }, gap: { xs: 1.5, sm: 3 }, alignItems: 'start' }}>
+              <Stack spacing={1.5}>
+                <Box>
+                  <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ mb: 0.75 }}>‼️ Required & Recommended Actions</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Check both tabs below when planning your year. Finish any <b>Required Actions</b> before the year ends, and review <b>Recommended Actions</b> for optional suggestions based on your situation.
+                  </Typography>
+                </Box>
+                <Box>
+                  <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ mb: 0.75 }}>⚡ Express Checkout vs Add to Cart</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    <b>Add to Cart</b> saves your choices so you can review the plan before committing.
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                    <b>Express Checkout</b> executes immediately. For actions with extra choices, use <b>View Options</b> to configure them first.
+                  </Typography>
+                </Box>
+                <Box>
+                  <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ mb: 0.75 }}>🤝 Good Deed Actions</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Actions marked <b>Good Deed</b> build goodwill in the community and may unlock bonus lemon rewards or future opportunities. Worth doing when you have spare time blocks.
+                  </Typography>
+                </Box>
+                <Box>
+                  <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ mb: 0.75 }}>👴 Senior Discount (Age 65+)</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Players aged 65 and older automatically receive a discounted price on actions marked <b>Senior Discount</b>. The reduced cost is shown on the card.
+                  </Typography>
+                </Box>
+              </Stack>
+              <Stack spacing={1.5}>
+                <Box>
+                  <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ mb: 0.75 }}>🏖️ Paid Time Off (PTO)</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Paid PTO comes from eligible jobs. Some actions also accept unpaid leave or School Break blocks. Mental health days require paid PTO or unpaid leave.
+                  </Typography>
+                </Box>
+                <Box>
+                  <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ mb: 0.75 }}>⏳ Use leftover time blocks</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Have activity or School Break blocks left before year-end? Relax is free and repeatable, and you can spend one block at a time.
+                  </Typography>
+                  <Button size="small" variant="contained" onClick={() => selectGuidance(relaxTip)} sx={{ mt: 0.5 }}>Relax</Button>
+                </Box>
+                <Box>
+                  <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ mb: 0.75 }}>📋 Action Restrictions to Keep in Mind</Typography>
+                  <Stack component="ul" spacing={0.5} sx={{ m: 0, pl: 2.5 }}>
+                    {[
+                      'Some actions require you to be enrolled in school - make sure to take advantage of them if you want while in school.',
+                      'Childcare-related actions become available once you have children.',
+                      'You will no longer be eligible for actions with a max age limit (e.g., Age ≤ 55) once you age out.',
+                      'Retirement unlocks new leisure actions and removes work-time constraints.',
+                    ].map((tip) => (
+                      <Typography key={tip} component="li" variant="body2" color="text.secondary">{tip}</Typography>
+                    ))}
+                  </Stack>
+                </Box>
+              </Stack>
+            </Box>
+            {playerId && gameSessionId && (
+              <FinancialCushionTip key={playerId} playerId={playerId} gameSessionId={gameSessionId} />
+            )}
+          </Stack>
         </Collapse>
-      </Paper>
+       </Paper>
 
-      {/* Search bar */}
-      <DebouncedSearchInput initialValue={filters.search} onSearch={handleSearch} />
+       <ActionGuidance
+         required={requiredGuidance}
+         recommended={recommendedGuidance}
+         requiredLoading={tbLoading}
+         requiredError={tbError}
+         recommendedLoading={recommendations.isLoading}
+         recommendedError={recommendations.isError}
+         selectedId={selectedGuidance?.id}
+         onSelect={selectGuidance}
+       />
+
+       {/* Search bar */}
+       <DebouncedSearchInput key={`${gameSessionId}:${searchReset}`} initialValue={filters.search} onSearch={handleSearch} />
 
       {/* Filters */}
       <ActionFilters
         filters={filters}
         onChange={(partial) => dispatch(setFilters(partial))}
-        onReset={() => dispatch(resetFilters())}
-      />
+         onReset={clearFilters}
+         guidanceActive={!!selectedGuidance}
+       />
+       {selectedGuidance && (
+         <Stack direction="row" flexWrap="wrap" alignItems="center" gap={1} sx={{ mb: 1.5 }}>
+           <Chip label={`${isRequiredGuidance ? 'Required: ' : selectedGuidance.id === relaxTip.id ? '' : 'Recommended: '}${selectedGuidance.label}`}
+             onDelete={() => setGuidanceId(null)} />
+         </Stack>
+       )}
 
       {/* Results count + Sort — matching jobs page layout */}
       {!actionsLoading && (
@@ -646,7 +735,8 @@ export default function ActionsPage() {
                   onToggleFavorite={handleToggleFavorite}
                   onAddToCart={handleAddToCart}
                   onExpressCheckout={handleExpressCheckout}
-                  expressCheckingOut={expressMutation.isPending}
+                   expressCheckingOut={expressMutation.isPending && expressMutation.variables?.actionId === action.id}
+                   expressCheckoutPending={expressMutation.isPending}
                   onRemoveFromCart={handleRemoveFromCart}
                   onUpdateCartPto={handleUpdateCartPto}
                   expressError={optionsActionId === action.id && expressMutation.variables?.actionId === action.id ? expressError : null}
