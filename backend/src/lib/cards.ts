@@ -135,57 +135,6 @@ export async function drawCard(
  *
  * Req 9.1 — 20% chance per action; max 3 cards/year.
  */
-export async function attemptCardDraw(
-  player: CardEligibilityPlayer & { gameSessionId: string },
-  prisma: PrismaClient,
-  io: IO,
-  sessionId: string,
-): Promise<CardRow | null> {
-  // Max 3 cards per year (Req 9)
-  if (player.cardsReceivedThisYear >= 3) return null;
-
-  // 20% chance
-  if (Math.random() > 0.2) return null;
-
-  const card = await drawCard(player, prisma);
-  if (!card) return null;
-
-  // Persist card event and increment counter atomically
-  await prisma.$transaction(async (tx) => {
-    await tx.cardEvent.create({
-      data: {
-        playerId: player.id,
-        cardId: card.id,
-        year: 0, // caller should pass current year; defaulting to 0 as placeholder
-        effectsApplied: card.effects as object,
-      },
-    });
-
-    await tx.player.update({
-      where: { id: player.id },
-      data: { cardsReceivedThisYear: { increment: 1 } },
-    });
-  });
-
-  // Broadcast cardDrawn to the game session room (Req 9)
-  io.to(`game:${sessionId}`).emit('cardDrawn', {
-    playerId: player.id,
-    card: {
-      id: card.id,
-      name: card.name,
-      description: card.description,
-      type: card.type as 'good' | 'bad',
-      effects: card.effects as Record<string, unknown>,
-    },
-  });
-
-  return card;
-}
-
-/**
- * Variant of `attemptCardDraw` that accepts the current game year explicitly.
- * Prefer this overload when the caller knows the session year.
- */
 export async function attemptCardDrawForYear(
   player: CardEligibilityPlayer & { gameSessionId: string },
   prisma: PrismaClient,
@@ -199,8 +148,15 @@ export async function attemptCardDrawForYear(
   const card = await drawCard(player, prisma);
   if (!card) return null;
 
-  await prisma.$transaction(async (tx) => {
-    await tx.cardEvent.create({
+  const cardEvent = await prisma.$transaction(async (tx) => {
+    const claimed = await tx.player.updateMany({
+      where: { id: player.id, yearComplete: false, cardsReceivedThisYear: { lt: 3 },
+        gameSession: { currentYear, status: 'active' } },
+      data: { cardsReceivedThisYear: { increment: 1 } },
+    });
+    if (!claimed.count) return null;
+
+    return tx.cardEvent.create({
       data: {
         playerId: player.id,
         cardId: card.id,
@@ -208,12 +164,8 @@ export async function attemptCardDrawForYear(
         effectsApplied: card.effects as object,
       },
     });
-
-    await tx.player.update({
-      where: { id: player.id },
-      data: { cardsReceivedThisYear: { increment: 1 } },
-    });
   });
+  if (!cardEvent) return null;
 
   io.to(`game:${sessionId}`).emit('cardDrawn', {
     playerId: player.id,
@@ -225,6 +177,13 @@ export async function attemptCardDrawForYear(
       effects: card.effects as Record<string, unknown>,
     },
   });
+
+  if (card.isGoodDeedOpportunity) {
+    io.to(`game:${sessionId}`).except(`player:${player.id}`).emit('goodDeedOpportunity', {
+      fromPlayerId: player.id,
+      cardEventId: cardEvent.id,
+    });
+  }
 
   return card;
 }
@@ -401,27 +360,4 @@ export function pickAnnualGoodDeedOptions(sessionId: string, year: number): stri
   }
 
   return pool.slice(0, 3);
-}
-
-// ─── broadcastGoodDeedOpportunity ─────────────────────────────────────────────
-
-/**
- * Notify all OTHER players in the session about a good deed opportunity
- * triggered by a card drawn for `sourcePlayerId`.
- *
- * No expiration — players can respond any time before their year ends.
- * Req 9.5 / Req 19.5 — broadcast goodDeedOpportunity to all other players.
- */
-export function broadcastGoodDeedOpportunity(
-  io: IO,
-  sessionId: string,
-  sourcePlayerId: string,
-  cardEventId: string,
-  lemonReward: number,
-): void {
-  io.to(`game:${sessionId}`).emit('goodDeedOpportunity', {
-    fromPlayerId: sourcePlayerId,
-    cardId: cardEventId,
-    lemonReward,
-  });
 }

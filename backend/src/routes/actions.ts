@@ -22,6 +22,8 @@ import { prepareEducationChange } from '../lib/educationCheckout';
 import { annualEmploymentPay, unpaidLeavePay, validateTimeOff, type ActionBlockSplit } from '../lib/actionTime';
 import { DIVORCE_ACTION, getDivorceQuote, quoteDivorceAction } from '../lib/divorce';
 import { attemptCardDrawForYear } from '../lib/cards';
+import { actionDeedReward } from '../lib/goodDeeds';
+import { adjustPitcherLemons } from '../lib/pitcher';
 import {
   checkActionEligibility,
   calculateActionCost,
@@ -1344,6 +1346,8 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       // ── Apply effects ─────────────────────────────────────────────────────
 
       let totalLemonsEarned = 0;
+      let goodDeedsCompleted = 0;
+      const lemonsByItem: number[] = [];
       let healthDeltaTemp = 0;
       let healthDeltaPerm = 0;
       let stressDelta = [...housingResolved.values()].some((r) => r.housing.type === 'couch') ? COUCH_STRESS : 0;
@@ -1360,7 +1364,11 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         const tb = totalBlocks(split);
         const itemEffects = resolveActionEffects(action, item.selectedOption);
 
-        totalLemonsEarned += calculateLemonsEarned(action, tb, itemEffects);
+        const reward = actionDeedReward(calculateLemonsEarned(action, tb, itemEffects), itemEffects,
+          player.goodDeedCount + goodDeedsCompleted);
+        totalLemonsEarned += reward.lemons;
+        goodDeedsCompleted += reward.goodDeeds;
+        lemonsByItem.push(reward.lemons);
         const { temporary, permanent } = calculateHealthDelta(action, tb, itemEffects);
         healthDeltaTemp += temporary;
         healthDeltaPerm += permanent;
@@ -1424,12 +1432,6 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         );
       }
 
-      // Pitcher contributions
-      const contributions = (session.pitcherContributionsByPlayer ?? {}) as Record<string, number>;
-      if (totalLemonsEarned > 0) {
-        contributions[player.id] = (contributions[player.id] ?? 0) + totalLemonsEarned;
-      }
-
       await prisma.$transaction(async (tx) => {
         // Lock and compare the player snapshot before committing the checkout.
         // Concurrent checkouts must not both spend the same time or balance.
@@ -1440,7 +1442,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         if (claimed.count !== 1) throw new CheckoutConflict();
         if (educationChange?.apply) await educationChange.apply(tx);
         // Upsert action history for each cart item
-        for (const item of cartItems) {
+        for (const [index, item] of cartItems.entries()) {
           const action = actionMap.get(item.actionId)!;
           const split = resolveCartItemBlocks(action, item);
           const tb = totalBlocks(split);
@@ -1453,7 +1455,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
             hasBike,
             ...homeValueContext,
           });
-          const lemons = calculateLemonsEarned(action, tb, resolveActionEffects(action, item.selectedOption));
+          const lemons = lemonsByItem[index];
 
           await tx.actionHistory.upsert({
             where: {
@@ -1561,6 +1563,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
             ...(({ temporaryHealthDebt: newTempDebt }) as Record<string, unknown>),
             stress: newStress,
             totalLemonsEarned: { increment: totalLemonsEarned },
+            goodDeedCount: { increment: goodDeedsCompleted },
             skills: newSkills,
             traits: newTraits,
             certifications: newCertifications as Prisma.InputJsonValue,
@@ -1569,13 +1572,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
 
         // Update session pitcher
         if (totalLemonsEarned > 0) {
-          await tx.gameSession.update({
-            where: { id: gameSessionId },
-            data: {
-              pitcherCurrentLemons: { increment: totalLemonsEarned },
-              pitcherContributionsByPlayer: contributions,
-            },
-          });
+          await adjustPitcherLemons(tx, gameSessionId, player.id, totalLemonsEarned);
         }
       });
 
@@ -1586,16 +1583,17 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         await notifyConceptionResult(player.id, (['not_pregnant', 'single', 'twins', 'triplets'] as const)[expectedBabies], io);
       }
 
-      if (totalLemonsEarned > 0) {
-        const updatedSession = await prisma.gameSession.findUnique({
+      const updatedPitcher = totalLemonsEarned > 0
+        ? await prisma.gameSession.findUnique({
           where: { id: gameSessionId },
           select: { pitcherCurrentLemons: true, pitcherYearlyGoal: true },
-        });
+        }) : null;
+      if (updatedPitcher) {
         io.to(`game:${gameSessionId}`).emit('lemonAdded', {
           playerId: player.id,
           lemonsAdded: totalLemonsEarned,
-          totalLemons: updatedSession?.pitcherCurrentLemons ?? 0,
-          pitcherGoal: updatedSession?.pitcherYearlyGoal ?? 0,
+          totalLemons: updatedPitcher.pitcherCurrentLemons,
+          pitcherGoal: updatedPitcher.pitcherYearlyGoal,
         });
       }
 
@@ -1648,13 +1646,15 @@ export async function executeActions(req: Request, res: Response): Promise<void>
           io,
           gameSessionId,
           currentYear,
-        );
+        ).catch((err) => console.error('[actions/card-draw]', err));
       }
 
       res.json({
         success: true,
         ...(triedForChild ? { expectedBabies } : {}),
         lemonsEarned: totalLemonsEarned,
+        pitcherLemons: updatedPitcher?.pitcherCurrentLemons,
+        pitcherGoal: updatedPitcher?.pitcherYearlyGoal,
         healthChange: { temporary: healthDeltaTemp, permanent: healthDeltaPerm },
         stressChange: stressDelta,
         skillGains,
