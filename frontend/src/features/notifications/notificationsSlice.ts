@@ -8,6 +8,7 @@ export interface Notification {
   title: string;
   message: string;
   persistent: boolean;
+  dismissible?: boolean;
   actionRequired: boolean;
   actionUrl?: string;
   createdAt?: string;

@@ -417,7 +417,7 @@
 * **Good deeds lemons:**   
   * **when a player picks a card with a good deeds lemon effect, all other players get a pop-up asking if they want to perform a deed (options dependent on the card) and earn 2 lemons \* multiplier which is based on \# good deeds you’ve done over course of game (i.e., every 5 good deeds you’ve done  \= \+1 multiplier) or not do a deed and lose 1 lemon \* multiplier which is based on \# bad deeds you’ve done over course of game  (i.e., every 5 bad deeds you’ve done  \= \+1 multiplier)**  
   * **When player does action with good deeds lemon effect,  earn action result lemons \* multiplier which is based on \# good deeds you’ve done over course of game (i.e., every 5 good deeds you’ve done  \= \+1 multiplier)**  
-  * **Each year, shows all players list of 3 same good deeds they can do and they can each select 1 to do that year and earn 2 lemons \* their good deed lemon multiplier**  
+  * **At the start of play and after everyone pays expenses and the game advances, show each player a walkthrough: birthday, life announcements, annual good deed, random card, and reminders. The deed dropdown offers the full list below and a None option. Choosing a deed earns 2 lemons × their good-deed multiplier. Choosing None counts as a bad deed and loses up to 1 lemon × their bad-deed multiplier, without going below zero.**
     * **Options:**  
       * **Help an old lady cross the street**  
       * **Open the door for someone**  
@@ -793,7 +793,7 @@
 
 ## **CARDS**
 
-- **Every year, each player may or may not get a card after every action (20% chance of getting a card after express checkout or putting action in card), up to 3 cards per person per year**  
+- **At the beginning of each year, each player draws 1–3 random eligible cards. The birthday walkthrough shows what happened and which stats or resources changed. Actions do not trigger card draws.**
 - **On cards, give explanations of why it happened/suggestions on how to avoid it in the future**  
 - **Can only have max two chronic health conditions (if start game with one, can only pick chronic health condition card once)**  
 - **In bike crash, always driver’s fault so their insurance pays you the amount of a new bike (but player has to do new transportation action to get new bike)**  

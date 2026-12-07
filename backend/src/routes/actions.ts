@@ -21,7 +21,6 @@ import { expandCheckoutBlocks } from '../lib/checkoutBlocks';
 import { prepareEducationChange } from '../lib/educationCheckout';
 import { annualEmploymentPay, unpaidLeavePay, validateTimeOff, type ActionBlockSplit } from '../lib/actionTime';
 import { DIVORCE_ACTION, getDivorceQuote, quoteDivorceAction } from '../lib/divorce';
-import { attemptCardDrawForYear } from '../lib/cards';
 import { actionDeedReward } from '../lib/goodDeeds';
 import { adjustPitcherLemons } from '../lib/pitcher';
 import {
@@ -1616,38 +1615,6 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         playerId: player.id,
         changes: updatedPlayer ?? {},
       });
-
-      // ── Attempt card draw ─────────────────────────────────────────────────
-
-      const cardPlayer = await prisma.player.findUnique({
-        where: { id: player.id },
-        include: {
-          vehicleOwnerships: { select: { endAge: true, vehicle: { select: { type: true } } } },
-          housingOwnerships: { select: { endAge: true, housing: { select: { type: true } } } },
-          children: { select: { age: true } },
-          pets: { select: { isAlive: true } },
-        },
-      });
-
-      if (cardPlayer) {
-        await attemptCardDrawForYear(
-          {
-            id: cardPlayer.id,
-            age: cardPlayer.age,
-            location: cardPlayer.location,
-            cardsReceivedThisYear: cardPlayer.cardsReceivedThisYear,
-            gameSessionId: cardPlayer.gameSessionId,
-            vehicleOwnerships: cardPlayer.vehicleOwnerships,
-            housingOwnerships: cardPlayer.housingOwnerships,
-            children: cardPlayer.children,
-            pets: cardPlayer.pets,
-          },
-          prisma,
-          io,
-          gameSessionId,
-          currentYear,
-        ).catch((err) => console.error('[actions/card-draw]', err));
-      }
 
       res.json({
         success: true,

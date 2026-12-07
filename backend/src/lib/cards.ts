@@ -1,14 +1,13 @@
 /**
  * Card System — Random Event Drawing & Effect Application
  *
- * Implements weighted card selection, the 20%-chance-per-action draw mechanic,
+ * Implements weighted opening card selection,
  * card effect application, and good deed multiplier logic.
  *
  * Requirements: Req 9 (Card System), Req 19 (Good Deed System), Req 55 (probability)
  */
 
 import type { Server } from 'socket.io';
-import type { PrismaClient } from '@prisma/client';
 import type {
   ClientToServerEvents,
   ServerToClientEvents,
@@ -26,10 +25,13 @@ export interface CardEligibilityPlayer {
   age: number;
   location: string;
   cardsReceivedThisYear: number;
-  vehicleOwnerships: Array<{ endAge: number | null; vehicle: { type: string } }>;
-  housingOwnerships: Array<{ endAge: number | null; housing: { type: string } }>;
+  vehicleOwnerships: Array<{ endAge: number | null; isSpouseVehicle: boolean; yearsOwned: number; vehicle: { type: string; ageVariant: string } }>;
+  housingOwnerships: Array<{ endAge: number | null; housing: { type: string; name: string } }>;
   children: Array<{ age: number }>;
   pets: Array<{ isAlive: boolean }>;
+  health: number;
+  traits: unknown;
+  skills: unknown;
 }
 
 /** Card requirements shape stored as JSONB */
@@ -45,7 +47,7 @@ interface CardRequirements {
 }
 
 /** Minimal card shape returned from Prisma */
-interface CardRow {
+export interface CardRow {
   id: string;
   name: string;
   description: string;
@@ -93,6 +95,27 @@ export function checkCardEligibility(card: CardRow, player: CardEligibilityPlaye
 
   if (req.location && req.location !== 'both' && player.location !== req.location) return false;
 
+  const activeVehicles = player.vehicleOwnerships.filter((v) => v.endAge === null);
+  const housing = player.housingOwnerships.find((h) => h.endAge === null)?.housing;
+  const communal = ['parent', 'dorm'].includes(housing?.type ?? '') || housing?.name === 'Room for Rent';
+  if (req.notCommunalHousing && (!housing || communal)) return false;
+  if (Array.isArray(req.housing)) {
+    const name = housing?.name.toLowerCase().replace(/\s*\(.*\)/, '').replace(/['’]/g, '').replace(/[- ]/g, '_');
+    if (!name || !req.housing.includes(name)) return false;
+  }
+  if (req.hasChildUnder26 && !player.children.some((child) => child.age < 26)) return false;
+  if (req.notPublicTransit && activeVehicles.some((v) => !v.isSpouseVehicle && v.vehicle.type === 'public_transit')) return false;
+  const inRange = (value: number, range: unknown, inclusiveMax = false) => {
+    const { min, max } = (range ?? {}) as { min?: number; max?: number };
+    return (min === undefined || value >= min) && (max === undefined || (inclusiveMax ? value <= max : value < max));
+  };
+  if (!inRange(player.health, req.health) || !inRange((player.traits as Record<string, number>)?.caution ?? 0, req.caution)
+    || !inRange((player.skills as Record<string, number>)?.technology ?? 0, req.technology)) return false;
+  if ((req.hasCar || req.vehicle || req.owner || req.carAge || req.vehicleAge) && !activeVehicles.some((v) =>
+    (!req.hasCar || v.vehicle.type === 'car') && (!req.vehicle || v.vehicle.type === req.vehicle) &&
+    (req.owner ? v.isSpouseVehicle === (req.owner === 'spouse') : !v.isSpouseVehicle) &&
+    inRange(v.yearsOwned + (v.vehicle.ageVariant === 'used_10yr' ? 10 : v.vehicle.ageVariant === 'used_5yr' ? 5 : 0), req.carAge ?? req.vehicleAge, true))) return false;
+
   return true;
 }
 
@@ -104,71 +127,22 @@ export function checkCardEligibility(card: CardRow, player: CardEligibilityPlaye
  *
  * Req 9.1 — draw random cards; Req 9.2 — weight by frequency; Req 9.3 — eligibility.
  */
-export async function drawCard(
-  player: CardEligibilityPlayer,
-  prisma: PrismaClient,
-): Promise<CardRow | null> {
-  const allCards = await prisma.card.findMany();
-
-  const eligibleCards = allCards.filter((card) => checkCardEligibility(card as CardRow, player));
-
-  if (eligibleCards.length === 0) return null;
-
-  // Build weighted pool: repeat each card `frequency` times
-  const weightedPool: CardRow[] = [];
-  for (const card of eligibleCards) {
-    for (let i = 0; i < (card as CardRow).frequency; i++) {
-      weightedPool.push(card as CardRow);
-    }
+export function pickOpeningCards(cards: CardRow[], player: CardEligibilityPlayer, random = Math.random) {
+  const selected: CardRow[] = [];
+  let eligible = cards.filter((card) => card.frequency > 0 && checkCardEligibility(card, player));
+  const count = 1 + Math.floor(random() * 3);
+  while (selected.length < count && eligible.length) {
+    let roll = random() * eligible.reduce((sum, card) => sum + card.frequency, 0);
+    const card = eligible.find((candidate) => (roll -= candidate.frequency) < 0)!;
+    selected.push(card);
+    eligible = eligible.filter((candidate) => candidate.name !== card.name);
   }
-
-  const idx = Math.floor(Math.random() * weightedPool.length);
-  return weightedPool[idx] ?? null;
+  return selected;
 }
 
-// ─── attemptCardDraw ──────────────────────────────────────────────────────────
-
-/**
- * Called after each player action. 20% chance to draw a card, max 3 per year.
- * On success: increments `cardsReceivedThisYear`, saves a CardEvent, broadcasts
- * `cardDrawn` to the game session room.
- *
- * Req 9.1 — 20% chance per action; max 3 cards/year.
- */
-export async function attemptCardDrawForYear(
-  player: CardEligibilityPlayer & { gameSessionId: string },
-  prisma: PrismaClient,
-  io: IO,
-  sessionId: string,
-  currentYear: number,
-): Promise<CardRow | null> {
-  if (player.cardsReceivedThisYear >= 3) return null;
-  if (Math.random() > 0.2) return null;
-
-  const card = await drawCard(player, prisma);
-  if (!card) return null;
-
-  const cardEvent = await prisma.$transaction(async (tx) => {
-    const claimed = await tx.player.updateMany({
-      where: { id: player.id, yearComplete: false, cardsReceivedThisYear: { lt: 3 },
-        gameSession: { currentYear, status: 'active' } },
-      data: { cardsReceivedThisYear: { increment: 1 } },
-    });
-    if (!claimed.count) return null;
-
-    return tx.cardEvent.create({
-      data: {
-        playerId: player.id,
-        cardId: card.id,
-        year: currentYear,
-        effectsApplied: card.effects as object,
-      },
-    });
-  });
-  if (!cardEvent) return null;
-
+export function broadcastCardDraw(io: IO, sessionId: string, playerId: string, eventId: string, card: CardRow) {
   io.to(`game:${sessionId}`).emit('cardDrawn', {
-    playerId: player.id,
+    playerId,
     card: {
       id: card.id,
       name: card.name,
@@ -179,13 +153,12 @@ export async function attemptCardDrawForYear(
   });
 
   if (card.isGoodDeedOpportunity) {
-    io.to(`game:${sessionId}`).except(`player:${player.id}`).emit('goodDeedOpportunity', {
-      fromPlayerId: player.id,
-      cardEventId: cardEvent.id,
+    io.to(`game:${sessionId}`).except(`player:${playerId}`).emit('goodDeedOpportunity', {
+      fromPlayerId: playerId,
+      cardEventId: eventId,
     });
   }
 
-  return card;
 }
 
 // ─── Good Deed Multipliers ────────────────────────────────────────────────────
@@ -334,30 +307,3 @@ export const ANNUAL_GOOD_DEED_OPTIONS = [
   'Spend quality time with a loved one',
   'Volunteer at community garden',
 ] as const;
-
-/**
- * Pick 3 random options from the annual good deed pool.
- * All players in a session see the same 3 options for a given year
- * (seed by sessionId + year for determinism).
- *
- * Req 19.9 — present 3 identical options to all players each year.
- */
-export function pickAnnualGoodDeedOptions(sessionId: string, year: number): string[] {
-  // Simple deterministic shuffle seeded by sessionId + year
-  const seed = [...sessionId].reduce((acc, c) => acc + c.charCodeAt(0), year * 31);
-  const pool = [...ANNUAL_GOOD_DEED_OPTIONS];
-
-  // Fisher-Yates with a simple LCG seeded by `seed`
-  let s = seed;
-  const rand = () => {
-    s = (s * 1664525 + 1013904223) & 0xffffffff;
-    return (s >>> 0) / 0x100000000;
-  };
-
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [pool[i], pool[j]] = [pool[j]!, pool[i]!];
-  }
-
-  return pool.slice(0, 3);
-}

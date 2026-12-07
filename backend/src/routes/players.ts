@@ -4,6 +4,8 @@ import { prisma } from '../lib/prisma';
 import { getFinancialCushion } from '../lib/financialCushion';
 import { authorize } from '../middleware/authorize';
 import { canStartWithParents } from '../lib/housingRules';
+import { broadcastOpeningCards, dealOpeningCards } from '../lib/openingCards';
+import { getIO } from '../socket';
 import {
   rollTraits,
   rollSkills,
@@ -186,7 +188,7 @@ router.post('/:id/initialize/confirm', authorize, async (req: Request, res: Resp
     }
 
     // Finalize in a transaction — apply adjustments, create vehicle, mark initialized
-    const updatedPlayer = await prisma.$transaction(async (tx) => {
+    const { updatedPlayer, openingCards } = await prisma.$transaction(async (tx) => {
       const updated = await tx.player.update({
         where: { id },
         data: {
@@ -223,9 +225,11 @@ router.post('/:id/initialize/confirm', authorize, async (req: Request, res: Resp
         }
       }
 
-      return updated;
+      const openingCards = session.currentYear === 0 ? await dealOpeningCards(tx, id, updated.gameSessionId, 0) : [];
+      return { updatedPlayer: openingCards.length ? await tx.player.findUniqueOrThrow({ where: { id } }) : updated, openingCards };
     });
 
+    broadcastOpeningCards(getIO(), updatedPlayer.gameSessionId, id, openingCards);
     res.status(200).json({ player: updatedPlayer });
   } catch (err) {
     console.error('[players/initialize/confirm]', err);
