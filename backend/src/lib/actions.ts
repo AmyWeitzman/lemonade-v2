@@ -82,7 +82,7 @@ export interface ActionRow {
   discounts: unknown;
 }
 
-export function actionPay(effects: Record<string, unknown>, skills: Record<string, number>, jobs: string[]) {
+export function actionPay(effects: Record<string, unknown>, skills: Record<string, number>, traits: Record<string, number>, jobs: string[]) {
   const positive = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
   const skill = Math.max(0, ...Object.values(skills));
   const tier = skill >= 51 ? 'skill51to100' : skill >= 31 ? 'skill31to50' : skill >= 11 ? 'skill11to30' : 'skill9to10';
@@ -93,11 +93,73 @@ export function actionPay(effects: Record<string, unknown>, skills: Record<strin
   // Handle salary formulas for career actions (musician, actor, author)
   const salaryFormula = effects.salaryFormula as Record<string, unknown> | undefined;
   if (salaryFormula) {
-    const income = evaluateSalaryFormula(salaryFormula, skills);
+    const income = evaluateSalaryFormula(salaryFormula, skills, traits);
     return { flat: flat + income, perBlock };
   }
   
   return { flat, perBlock };
+}
+
+/**
+ * Calculate success chance for conditional actions (e.g., actor auditions).
+ * Returns a value between 0 and 1 representing probability of success.
+ */
+export function calculateSuccessChance(
+  effects: Record<string, unknown>,
+  skills: Record<string, number>,
+  traits: Record<string, number>,
+): number {
+  const successChance = effects.successChance as Record<string, unknown> | undefined;
+  if (!successChance) return 1; // No success chance defined = always succeeds
+
+  const inputs = successChance.inputs as string[] | undefined;
+  const tiers = successChance.tiers as Array<Record<string, unknown>> | undefined;
+
+  if (!inputs || !tiers) return 1;
+
+  // Calculate total score from skills and traits
+  let totalScore = 0;
+  for (const input of inputs) {
+    totalScore += (skills[input] ?? 0) + (traits[input] ?? 0);
+  }
+
+  // Find matching tier and return chance
+  for (const tier of tiers) {
+    const min = typeof tier.min === 'number' ? tier.min : -Infinity;
+    const max = typeof tier.max === 'number' ? tier.max : Infinity;
+
+    if (totalScore >= min && totalScore <= max) {
+      return typeof tier.chance === 'number' ? tier.chance : 0;
+    }
+  }
+
+  return 0;
+}
+
+/**
+ * Roll for success/failure on conditional actions and return the appropriate effects.
+ * Returns [didSucceed, effectsToApply]
+ */
+export function rollConditionalAction(
+  action: ActionRow,
+  skills: Record<string, number>,
+  traits: Record<string, number>,
+): [boolean, Record<string, unknown>] {
+  const effects = action.effects as Record<string, unknown>;
+  const successChance = calculateSuccessChance(effects, skills, traits);
+
+  // Roll for success
+  const didSucceed = Math.random() < successChance;
+
+  // Return appropriate effects
+  if (didSucceed && effects.success) {
+    return [true, effects.success as Record<string, unknown>];
+  } else if (!didSucceed && effects.failure) {
+    return [false, effects.failure as Record<string, unknown>];
+  }
+
+  // Fallback to base effects if no conditional effects defined
+  return [didSucceed, effects];
 }
 
 /**
@@ -107,10 +169,25 @@ export function actionPay(effects: Record<string, unknown>, skills: Record<strin
 function evaluateSalaryFormula(
   formula: Record<string, unknown>,
   skills: Record<string, number>,
+  traits: Record<string, number> = {},
 ): number {
   // Uniform distribution (e.g., tours: random between min and max)
   if (typeof formula.incomeMin === 'number' && typeof formula.incomeMax === 'number' && formula.distribution === 'uniform') {
     return Math.floor(Math.random() * (formula.incomeMax - formula.incomeMin + 1)) + formula.incomeMin;
+  }
+  
+  // Actor exponential formula with bounds
+  if (formula.input === 'actingTraitsSum' && formula.lowerBound && formula.upperBound) {
+    const actingScore = (traits.bravery ?? 0) + (traits.charisma ?? 0) + (traits.creativity ?? 0);
+    const lowerBound = formula.lowerBound as { a: number; b: number };
+    const upperBound = formula.upperBound as { a: number; b: number };
+    
+    // Calculate bounds: income = a * 10^(b * score)
+    const lowerIncome = lowerBound.a * Math.pow(10, lowerBound.b * actingScore);
+    const upperIncome = upperBound.a * Math.pow(10, upperBound.b * actingScore);
+    
+    // Random between bounds
+    return Math.floor(Math.random() * (upperIncome - lowerIncome + 1)) + lowerIncome;
   }
   
   // Tier-based formulas (e.g., Release EP/Album)

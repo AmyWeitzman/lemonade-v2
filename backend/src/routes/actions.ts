@@ -33,6 +33,7 @@ import {
   getSelectedOption,
   resolveActionEffects,
   actionRequiresPTO,
+  rollConditionalAction,
   ActionRow,
   PlayerForEligibility,
   ActionHistoryRecord,
@@ -564,7 +565,7 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
              eligibilityReasons: eligResult.reasons,
              calculatedCost: cost,
          calculatedLemons: lemons,
-        pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, jobTitles),
+        pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, eligPlayer.traits, jobTitles),
       };
     });
 
@@ -655,7 +656,7 @@ router.get('/search', authorize, async (req: Request, res: Response): Promise<vo
             eligible: eligResult.eligible,
              eligibilityReasons: eligResult.reasons,
              calculatedCost: cost,
-             pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, jobTitles),
+             pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, eligPlayer.traits, jobTitles),
            };
         });
         res.json({ actions: annotated });
@@ -1396,8 +1397,25 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         const action = actionMap.get(item.actionId)!;
         const split = resolveCartItemBlocks(action, item);
         const tb = totalBlocks(split);
-        const itemEffects = resolveActionEffects(action, item.selectedOption);
-        const pay = actionPay(itemEffects, eligPlayer.skills, jobTitles);
+        
+        // Handle conditional actions (actor auditions with success/failure)
+        const baseEffects = resolveActionEffects(action, item.selectedOption);
+        const hasConditionalLogic = baseEffects.success || baseEffects.failure;
+        
+        let itemEffects = baseEffects;
+        let actionSucceeded = true;
+        
+        if (hasConditionalLogic) {
+          const [success, conditionalEffects] = rollConditionalAction(
+            { ...action, effects: baseEffects },
+            eligPlayer.skills,
+            eligPlayer.traits,
+          );
+          actionSucceeded = success;
+          itemEffects = conditionalEffects;
+        }
+        
+        const pay = actionPay(itemEffects, eligPlayer.skills, eligPlayer.traits, jobTitles);
         incomeEarned += pay.flat + pay.perBlock * tb;
 
         const reward = actionDeedReward(calculateLemonsEarned(action, tb, itemEffects), itemEffects,
