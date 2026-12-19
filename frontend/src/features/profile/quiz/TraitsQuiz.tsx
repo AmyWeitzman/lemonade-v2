@@ -46,7 +46,7 @@ export default function TraitsQuiz({
           <LikertQuestion
             key={key}
             questionKey={key}
-            prompt={`${TRAIT_ICONS[key] ?? ''}  ${(TRAIT_ADJECTIVES[key] ?? TRAIT_LABELS[key]).toLowerCase()}`}
+            prompt={`${TRAIT_ICONS[key] ?? ''}  ${key === 'goodWithKids' ? TRAIT_LABELS[key] : (TRAIT_ADJECTIVES[key] ?? TRAIT_LABELS[key]).toLowerCase()}`}
             selectedValue={answers[key]}
             onSelect={onAnswerChange}
             disabledOptions={new Set()}

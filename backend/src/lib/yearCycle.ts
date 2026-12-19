@@ -513,7 +513,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
     // e4. Parents' move-out deadline reminder (parent-contribution roll).
     // parentMaxAge: null = parents can never house you, -1 = no limit, N = out by N.
     const parentMaxAge = (player.parentContributions as ParentContributions | null)?.maxParentAge;
-    if (typeof parentMaxAge === 'number' && parentMaxAge > 0) {
+    if (activeHousingRecord?.housing.type === 'parent' && typeof parentMaxAge === 'number' && parentMaxAge > 0) {
       if (newAge === parentMaxAge - 2 || newAge === parentMaxAge) {
         await sendNotification(
           player.id,

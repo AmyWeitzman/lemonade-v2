@@ -314,6 +314,9 @@ export default function HousingPage() {
       setLocationDialogOpen(false);
       queryClient.invalidateQueries({ queryKey: ['housing'] });
       queryClient.invalidateQueries({ queryKey: ['playerHousing'] });
+      for (const key of ['timeBlocks', 'cartValidation', 'goodDeeds', 'recommendedActions', 'financesExpenses', 'financesForecast', 'financialCushion']) {
+        void queryClient.invalidateQueries({ queryKey: [key] });
+      }
     },
     onError: (err: unknown) => {
       const msg = (err as { response?: { data?: { error?: string; reasons?: string[] } } })

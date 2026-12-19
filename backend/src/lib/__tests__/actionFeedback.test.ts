@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkActionEligibility, priceActionForYear, type ActionRow, type PlayerForEligibility } from '../actions';
+import { actionPay, checkActionEligibility, priceActionForYear, type ActionRow, type PlayerForEligibility } from '../actions';
 import { getRequiredActions } from '../actionRequirements';
 
 const studentTeach = { name: 'Student Teach', requirements: { eligibleProgramNames: ['Teaching Credential'] } } as ActionRow;
@@ -7,6 +7,12 @@ const player: PlayerForEligibility = { age: 20, health: 100, skills: {}, traits:
   location: 'city', educations: [], housingOwnerships: [], employments: [], children: [], vehicleOwnerships: [] };
 
 describe('action rules and prices', () => {
+  it('quotes flat, per-block, skill-tier, and job-based pay', () => {
+    expect(actionPay({ incomePerBlock: 150 }, {}, [])).toEqual({ flat: 0, perBlock: 150 });
+    expect(actionPay({ income: 400 }, {}, [])).toEqual({ flat: 400, perBlock: 0 });
+    expect(actionPay({ incomePerBlock: { skill31to50: 300 } }, { math: 40 }, []).perBlock).toBe(300);
+    expect(actionPay({ teacherIncome: 20000, professorIncome: 30000 }, {}, ['Professor']).flat).toBe(30000);
+  });
   it('requires eligible teaching enrollment, not merely active enrollment', () => {
     const enrollment = { programType: 'credential', programName: 'Teaching Credential', isActive: true, graduated: false };
     expect(checkActionEligibility(studentTeach, player).eligible).toBe(false);

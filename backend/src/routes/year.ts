@@ -68,17 +68,21 @@ router.post(
 // ─── GET /api/year/status ─────────────────────────────────────────────────────
 
 router.get('/status', authorize, async (req: Request, res: Response): Promise<void> => {
-  const gameSessionId = req.query.gameSessionId as string | undefined;
-
-  if (!gameSessionId) {
+  const result = completeYearSchema.safeParse(req.query);
+  if (!result.success) {
     res.status(400).json({ error: 'gameSessionId query parameter is required' });
     return;
   }
+  const { gameSessionId } = result.data;
 
   try {
-    const session = await prisma.gameSession.findUnique({
-      where: { id: gameSessionId },
-      select: { currentYear: true },
+    const session = await prisma.gameSession.findFirst({
+      where: { id: gameSessionId, players: { some: { userId: req.user!.userId, leftAt: null } } },
+      select: { currentYear: true, players: {
+        where: { leftAt: null },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        select: { id: true, name: true, yearComplete: true, age: true, isAlive: true, user: { select: { username: true } } },
+      } },
     });
 
     if (!session) {
@@ -86,17 +90,7 @@ router.get('/status', authorize, async (req: Request, res: Response): Promise<vo
       return;
     }
 
-    const players = await prisma.player.findMany({
-      where: { gameSessionId },
-      select: {
-        id: true,
-        name: true,
-        yearComplete: true,
-        age: true,
-        isAlive: true,
-      },
-    });
-
+    const { players } = session;
     const allComplete = players.filter((p) => p.isAlive).every((p) => p.yearComplete);
 
     res.json({
@@ -105,6 +99,7 @@ router.get('/status', authorize, async (req: Request, res: Response): Promise<vo
       players: players.map((p) => ({
         id: p.id,
         name: p.name,
+        username: p.user.username,
         yearComplete: p.yearComplete,
         age: p.age,
         isAlive: p.isAlive,

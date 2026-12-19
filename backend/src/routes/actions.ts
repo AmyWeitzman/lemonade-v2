@@ -27,6 +27,7 @@ import { adjustPitcherLemons } from '../lib/pitcher';
 import {
   checkActionEligibility,
   calculateActionCost,
+  actionPay,
   priceActionForYear,
   checkFrequencyLimit,
   getSelectedOption,
@@ -533,9 +534,10 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
         ...a,
         requiresPTO: actionRequiresPTO(a, eligPlayer),
         eligible: eligResult.eligible,
-        eligibilityReasons: eligResult.reasons,
-        calculatedCost: cost,
-        calculatedLemons: lemons,
+             eligibilityReasons: eligResult.reasons,
+             calculatedCost: cost,
+         calculatedLemons: lemons,
+        pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, jobTitles),
       };
     });
 
@@ -624,9 +626,10 @@ router.get('/search', authorize, async (req: Request, res: Response): Promise<vo
             ...a,
             requiresPTO: actionRequiresPTO(a, eligPlayer),
             eligible: eligResult.eligible,
-            eligibilityReasons: eligResult.reasons,
-            calculatedCost: cost,
-          };
+             eligibilityReasons: eligResult.reasons,
+             calculatedCost: cost,
+             pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, jobTitles),
+           };
         });
         res.json({ actions: annotated });
         return;
@@ -1349,6 +1352,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       // ── Apply effects ─────────────────────────────────────────────────────
 
       let totalLemonsEarned = 0;
+      let incomeEarned = 0;
       let goodDeedsCompleted = 0;
       const lemonsByItem: number[] = [];
       let healthDeltaTemp = 0;
@@ -1366,6 +1370,8 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         const split = resolveCartItemBlocks(action, item);
         const tb = totalBlocks(split);
         const itemEffects = resolveActionEffects(action, item.selectedOption);
+        const pay = actionPay(itemEffects, eligPlayer.skills, jobTitles);
+        incomeEarned += pay.flat + pay.perBlock * tb;
 
         const reward = actionDeedReward(calculateLemonsEarned(action, tb, itemEffects), itemEffects,
           player.goodDeedCount + goodDeedsCompleted);
@@ -1558,7 +1564,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         await tx.player.update({
           where: { id: player.id },
           data: {
-            money: { decrement: totalCost },
+            money: { increment: incomeEarned - totalCost },
             unpaidLeavePayReduction: { increment: payReduction },
             ...(expectedBabies ? { expectedBabies, birthDueYear: currentYear + 1 } : {}),
             ...(schedulesDivorce && !divorce.reason ? {
@@ -1636,6 +1642,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         traitGains,
         totalCost,
         totalTimeBlocks,
+        incomeEarned,
         newMoney: updatedPlayer?.money,
         ...(schedulesDivorce && !divorce.reason ? { divorceScheduled: divorce } : {}),
         ...(educationChange && !educationChange.error ? { educationProgramName: educationChange.programName } : {}),

@@ -20,6 +20,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import InsightsIcon from '@mui/icons-material/Insights';
 import { useDispatch, useSelector } from 'react-redux';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { RootState } from '../store';
 import {
@@ -314,6 +315,7 @@ export default function ActionsPage() {
     skillGains: Record<string, number>;
     traitGains: Record<string, number>;
     totalCost: number;
+    incomeEarned?: number;
     newMoney?: number;
     totalTimeBlocks: number;
   }
@@ -331,7 +333,7 @@ export default function ActionsPage() {
       queryClient.invalidateQueries({ queryKey: [key] });
     }
 
-    const newMoney = data.newMoney ?? money - data.totalCost;
+    const newMoney = data.newMoney ?? money - data.totalCost + (data.incomeEarned ?? 0);
     dispatch(setPlayerStats({ money: newMoney }));
     if (data.pitcherLemons !== undefined) dispatch(setGameState({ pitcherLemons: data.pitcherLemons, pitcherGoal: data.pitcherGoal }));
 
@@ -340,6 +342,7 @@ export default function ActionsPage() {
       educationProgramName: data.educationProgramName,
       divorceScheduled: data.divorceScheduled,
       totalLemonsEarned: data.lemonsEarned,
+      incomeEarned: data.incomeEarned,
       healthDelta,
       stressDelta: data.stressChange,
       skillGains: data.skillGains,
@@ -642,9 +645,15 @@ export default function ActionsPage() {
          recommendedError={recommendations.isError}
          selectedId={selectedGuidance?.id}
          onSelect={selectGuidance}
-       />
+        />
 
-       {/* Search bar */}
+        {tbData && requiredActions.some(({ actionName, blocks }) => actionName === 'Get Housing' && blocks > tbData.actionTime.activityBlocks + tbData.actionTime.schoolBreakBlocks) && (
+          <Alert severity="warning" sx={{ mb: 2 }} action={<Button component={Link} to="/housing" color="inherit">Open Housing</Button>}>
+            You need to move but don’t have enough time blocks for Get Housing. Choose an eligible place directly on the Housing page to continue this year.
+          </Alert>
+        )}
+
+        {/* Search bar */}
        <DebouncedSearchInput key={`${gameSessionId}:${searchReset}`} initialValue={filters.search} onSearch={handleSearch} />
 
       {/* Filters */}

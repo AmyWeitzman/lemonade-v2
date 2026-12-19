@@ -10,7 +10,7 @@ import { ANNUAL_GOOD_DEED_OPTIONS, applyCardEffects, getBadDeedMultiplier, getGo
 import { getActionTimeBudget } from '../lib/actionTimeBudget';
 import { cardDeedOptions, readGoodDeedResponses } from '../lib/goodDeeds';
 import { adjustPitcherLemons } from '../lib/pitcher';
-import { getHouseholdVehicles, getRequiredActions } from '../lib/actionRequirements';
+import { discretionaryActivityBlocks, getHouseholdVehicles, getRequiredActions } from '../lib/actionRequirements';
 import { YEAR_OPENING, YEAR_OPENING_PENDING, YEAR_OPENING_SEEN, annualDeedAmounts, isReminder, consolidateReminders } from '../lib/yearOpening';
 import { backfillFirstYearOpening, broadcastOpeningCards, finishPendingYearOpening, openingEventsWhere, pendingYearOpeningWhere } from '../lib/openingCards';
 
@@ -58,6 +58,15 @@ async function getDeedPlayer(db: Prisma.TransactionClient, req: Request, gameSes
   });
   if (!player) throw new DeedError(404, 'Player not found in this session.');
   return player;
+}
+
+function deedRequiredActions(player: Awaited<ReturnType<typeof getDeedPlayer>>, year: number) {
+  const home = player.housingOwnerships[0]?.housing;
+  return getRequiredActions({ currentYear: year, age: player.age, player, household: player,
+    activeHousingType: home?.type ?? null, activeHousingLimits: home,
+    parentMaxAge: (player.parentContributions as { maxParentAge?: number | null } | null)?.maxParentAge,
+    couchSurfYearsUsed: player.couchSurfYearsUsed, householdVehicles: getHouseholdVehicles(player),
+    hasVehicle: player.vehicleOwnerships.some((vehicle) => !vehicle.isSpouseVehicle) });
 }
 
 function canDoDeeds(player: Awaited<ReturnType<typeof getDeedPlayer>>) {
@@ -108,13 +117,8 @@ router.get('/good-deed/options', authorize, async (req, res) => {
       prisma.notification.findFirst({ where: openingMarker(player.id, year, YEAR_OPENING_SEEN), select: { id: true } }),
     ]);
     const pending = events.filter((event) => !readGoodDeedResponses(event.goodDeedResponses).some((response) => response.playerId === player.id));
-    const available = pending.length ? (await getActionTimeBudget(player, year)).activityBlocks : 0;
-    const home = player.housingOwnerships[0]?.housing;
-    const required = getRequiredActions({ currentYear: year, age: player.age, player, household: player,
-      activeHousingType: home?.type ?? null, activeHousingLimits: home,
-      parentMaxAge: (player.parentContributions as { maxParentAge?: number | null } | null)?.maxParentAge,
-      couchSurfYearsUsed: player.couchSurfYearsUsed, householdVehicles: getHouseholdVehicles(player),
-      hasVehicle: player.vehicleOwnerships.some((vehicle) => !vehicle.isSpouseVehicle) });
+    const required = deedRequiredActions(player, year);
+    const available = pending.length ? discretionaryActivityBlocks(await getActionTimeBudget(player, year), required) : 0;
     const actionReminders = [
       ...required.map(({ actionName, reason }) => ({ title: actionName, message: reason, actionRequired: true })),
       ...(player.age === 45 && player.maritalStatus === 'married' ? [{ title: 'Last chance to try for a child', message: 'Age 45 is the last age at which you can try for a child.', actionRequired: false }] : []),
@@ -240,7 +244,8 @@ router.post('/:cardEventId/respond', authorize, async (req, res) => {
       let timeBlocks = 0;
       if (accepted) {
         const budget = await getActionTimeBudget(player, event.year, tx);
-        const chosen = cardDeedOptions(event.card.goodDeedOptions, player, event.player, budget.activityBlocks)
+         const chosen = cardDeedOptions(event.card.goodDeedOptions, player, event.player,
+           discretionaryActivityBlocks(budget, deedRequiredActions(player, event.year)))
           .find((option) => option.index === optionIndex);
         if (!chosen || chosen.unavailableReason) throw new DeedError(400, chosen?.unavailableReason ?? 'Choose an available deed for this card.');
         ({ cost, timeBlocks } = chosen);

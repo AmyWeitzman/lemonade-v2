@@ -40,9 +40,12 @@ function TabLabel({ label, tip }: { label: string; tip: string }) {
 }
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useDispatch, useSelector } from 'react-redux';
+import { useNavigate } from 'react-router-dom';
 import type { RootState } from '../store';
 import { logout, setAuth } from '../features/auth/authSlice';
-import { setGameState } from '../features/game/gameSlice';
+import { resetGame, setGameState } from '../features/game/gameSlice';
+import { hydrateCart, setCartDrawerOpen } from '../features/actions/actionsSlice';
+import { clearMessages, setChatOpen } from '../features/messages/messagesSlice';
 import api from '../lib/api';
 import CreateGameDialog from './lobby/CreateGameDialog';
 import JoinGameDialog from './lobby/JoinGameDialog';
@@ -56,6 +59,7 @@ interface Player {
   name: string;
   userId: string;
   isInitialized?: boolean;
+  isAlive?: boolean;
   leftAt?: string | null;
 }
 
@@ -67,7 +71,11 @@ interface Session {
   status: string;
   hostPlayerId: string;
   createdAt: string;
+  currentYear?: number;
+  pitcherCurrentLemons?: number;
+  pitcherYearlyGoal?: number;
   players: Player[];
+  myCharacter?: { age: number; jobTitles: string[]; majors: string[] } | null;
   isHidden?: boolean; // only present on archived sessions
 }
 
@@ -80,10 +88,12 @@ const THEME_LABELS: Record<string, string> = {
 export default function LobbyPage() {
   const theme = useTheme();
   const dispatch = useDispatch();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const username = useSelector((state: RootState) => state.auth.username);
   const userId = useSelector((state: RootState) => state.auth.userId);
   const token = useSelector((state: RootState) => state.auth.token);
+  const currentGameId = useSelector((state: RootState) => state.auth.gameSessionId);
 
   const [tab, setTab] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
@@ -96,6 +106,7 @@ export default function LobbyPage() {
       const { data } = await api.get('/sessions');
       return data.sessions as Session[];
     },
+    refetchOnMount: 'always',
     refetchInterval: 15_000,
   });
 
@@ -132,14 +143,24 @@ export default function LobbyPage() {
   function handleEnterGame(session: Session) {
     const myPlayer = session.players.find((p) => p.userId === userId);
     if (!myPlayer || !token) return;
+    if (session.id !== currentGameId) {
+      dispatch(resetGame());
+      dispatch(clearMessages());
+      dispatch(hydrateCart({ gameSessionId: session.id }));
+    }
+    dispatch(setChatOpen(false));
+    dispatch(setCartDrawerOpen(false));
     dispatch(setAuth({
       playerId: myPlayer.id,
       gameSessionId: session.id,
       playerName: myPlayer.name,
       token,
       isInitialized: myPlayer.isInitialized ?? false,
+      isAlive: myPlayer.isAlive,
     }));
-    dispatch(setGameState({ sessionStatus: 'active' }));
+    dispatch(setGameState({ sessionStatus: 'active', currentYear: session.currentYear,
+      pitcherLemons: session.pitcherCurrentLemons, pitcherGoal: session.pitcherYearlyGoal }));
+    navigate(myPlayer.isInitialized ? '/' : '/setup/profile', { replace: true });
   }
 
   async function handleLeave(sessionId: string) {
@@ -238,7 +259,7 @@ export default function LobbyPage() {
                 isError={isError}
                 emptyMessage="You haven't joined any games yet. Create or join one!"
                 userId={userId}
-                mode="active"
+                 mode="active"
                 onEnter={handleEnterGame}
                 onLeave={handleLeave}
                 onDelete={handleDelete}
@@ -359,11 +380,32 @@ function SessionCard({ session, userId, mode, onEnter, onLeave, onDelete, onHide
   onUnhide?: () => void;
 }) {
   const theme = useTheme();
-  const isMySession = session.players.some((p) => p.userId === userId);
+  const myPlayer = session.players.find((p) => p.userId === userId);
+  const isMySession = !!myPlayer;
   const playerCount = session.players.length;
   const playerWord = playerCount === 1 ? 'player' : 'players';
   const themeLabel = THEME_LABELS[session.theme] ?? session.theme;
   const isClickable = mode === 'active' && isMySession;
+  const needsProfile = isClickable && !session.myCharacter;
+  const profile = useQuery({
+    queryKey: ['lobbyCharacter', myPlayer?.id],
+    enabled: needsProfile,
+    queryFn: async () => {
+      const { data } = await api.get<{ player: {
+        age: number;
+        employments: { isActive: boolean; job: { title: string } }[];
+        educations: { isActive: boolean; graduated: boolean; program: { name: string } }[];
+      } }>(`/players/${myPlayer!.id}/profile`);
+      const { age, employments, educations } = data.player;
+      return {
+        age,
+        jobTitles: [...new Set(employments.filter((job) => job.isActive).map(({ job }) => job.title))],
+        majors: [...new Set(educations.filter((education) => education.isActive && !education.graduated).map(({ program }) => program.name))],
+      };
+    },
+    staleTime: 0,
+  });
+  const character = session.myCharacter ?? (needsProfile ? profile.data : undefined);
 
   const playerNames = session.players.reduce<React.ReactNode[]>((acc, p, i) => {
     const label = p.id === session.hostPlayerId
@@ -409,6 +451,15 @@ function SessionCard({ session, userId, mode, onEnter, onLeave, onDelete, onHide
             <Typography variant="body1" color="text.primary" sx={{ mt: 1, wordBreak: 'break-word' }}>
               {playerCount} {playerWord} ~ {playerNames}
             </Typography>
+            {isClickable && character && <Stack spacing={0.25} sx={{ mt: 1, overflowWrap: 'anywhere' }}>
+              <Typography variant="body2" color="text.secondary">
+                Age {character.age} · {character.jobTitles.length ? character.jobTitles.join(' / ') : 'Unemployed'}
+              </Typography>
+              {character.majors.map((major) => <Typography key={major} variant="body2" color="text.secondary">{major} Student</Typography>)}
+            </Stack>}
+            {needsProfile && !character && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+              {profile.isError ? 'Character details unavailable' : 'Loading character details…'}
+            </Typography>}
           </Box>
         </Stack>
       </CardContent>

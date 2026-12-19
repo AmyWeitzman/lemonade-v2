@@ -18,7 +18,7 @@ const TRAIT_LABELS: Record<string, string> = {
   bravery: 'Bravery', perseverance: 'Perseverance', charisma: 'Charisma',
   compassion: 'Compassion', creativity: 'Creativity', organization: 'Organization',
   patience: 'Patience', caution: 'Caution', sociability: 'Sociability',
-  stressTolerance: 'Stress Tolerance', goodWithKids: 'Good With Kids',
+  stressTolerance: 'Stress Tolerance', goodWithKids: 'Good with Kids',
   physicalAbility: 'Physical Ability', communication: 'Communication',
 };
 
@@ -114,6 +114,10 @@ export default function CheckoutResultModal({ open, result, onClose }: Props) {
             </Typography>
           </Box>
         )}
+
+        {(result.incomeEarned ?? 0) > 0 && <Typography color="success.main" sx={{ mb: 1.5 }}>
+          You earned {result.incomeEarned!.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })}.
+        </Typography>}
 
         {/* Health & Stress */}
         <Stack spacing={1} sx={{ mb: 1.5 }}>

@@ -23,6 +23,7 @@ const sharedTooltipSlotProps = {
 
 /** "homeRepair" → "Home Repair" */
 export function formatKey(key: string): string {
+  if (key === 'goodWithKids') return 'Good with Kids';
   return key
     .replace(/([A-Z])/g, ' $1')
     .replace(/^./, (s) => s.toUpperCase())

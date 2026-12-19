@@ -45,7 +45,7 @@ const SKILL_TRAIT_OPTIONS = [
   { value: 'caution', label: 'Caution', group: 'Traits' },
   { value: 'sociability', label: 'Sociability', group: 'Traits' },
   { value: 'stressTolerance', label: 'Stress Tolerance', group: 'Traits' },
-  { value: 'goodWithKids', label: 'Good With Kids', group: 'Traits' },
+  { value: 'goodWithKids', label: 'Good with Kids', group: 'Traits' },
   { value: 'physicalAbility', label: 'Physical Ability', group: 'Traits' },
   { value: 'communication', label: 'Communication', group: 'Traits' },
 ];

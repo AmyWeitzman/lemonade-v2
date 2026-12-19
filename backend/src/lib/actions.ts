@@ -82,6 +82,16 @@ export interface ActionRow {
   discounts: unknown;
 }
 
+export function actionPay(effects: Record<string, unknown>, skills: Record<string, number>, jobs: string[]) {
+  const positive = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+  const skill = Math.max(0, ...Object.values(skills));
+  const tier = skill >= 51 ? 'skill51to100' : skill >= 31 ? 'skill31to50' : skill >= 11 ? 'skill11to30' : 'skill9to10';
+  const rates = effects.incomePerBlock;
+  const perBlock = rates && typeof rates === 'object' && skill >= 9 ? positive((rates as Record<string, unknown>)[tier]) : positive(rates);
+  const flat = positive(effects.income) + (jobs.includes('Professor') ? positive(effects.professorIncome) : jobs.includes('Teacher') ? positive(effects.teacherIncome) : 0);
+  return { flat, perBlock };
+}
+
 /** Action prices advance on the session clock, not when another game rolls over. */
 export function priceActionForYear(action: ActionRow, year: number): ActionRow {
   const price = (value: number) => {
@@ -249,7 +259,7 @@ export function checkActionEligibility(
     reasons.push(`Requires caution >= ${reqs.caution}`);
   }
   if (reqs.goodWithKids !== undefined && (player.traits.goodWithKids ?? 0) < reqs.goodWithKids) {
-    reasons.push(`Requires goodWithKids >= ${reqs.goodWithKids}`);
+    reasons.push(`Requires Good with Kids >= ${reqs.goodWithKids}`);
   }
   if (reqs.patience !== undefined && (player.traits.patience ?? 0) < reqs.patience) {
     reasons.push(`Requires patience >= ${reqs.patience}`);

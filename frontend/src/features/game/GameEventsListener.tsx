@@ -43,9 +43,11 @@ export default function GameEventsListener() {
 
     const socket = io(SOCKET_URL, { auth: { token } });
     const refreshGoodDeeds = () => { void queryClient.invalidateQueries({ queryKey: goodDeedsKey(gameSessionId) }); };
+    const refreshPlayerStatus = () => { void queryClient.invalidateQueries({ queryKey: ['playerYearStatus', gameSessionId] }); };
     socket.on('connect', () => {
       socket.emit('joinGame', { gameSessionId });
       refreshGoodDeeds();
+      refreshPlayerStatus();
       void queryClient.invalidateQueries({ queryKey: ['notifications', playerId] });
     });
     socket.on('notification', (notification: Notification) => {
@@ -58,8 +60,11 @@ export default function GameEventsListener() {
     };
     socket.on('lemonAdded', onLemonsChanged);
     socket.on('lemonRemoved', onLemonsChanged);
-    socket.on('playerStateChanged', ({ playerId: changed }: { playerId: string }) => {
+    socket.on('playerJoined', refreshPlayerStatus);
+    socket.on('playerLeft', refreshPlayerStatus);
+    socket.on('playerStateChanged', ({ playerId: changed, changes }: { playerId: string; changes: object }) => {
       if (changed === playerId) refreshGoodDeeds();
+      if ('yearComplete' in changes) refreshPlayerStatus();
     });
 
     const onYearStarted = (payload: YearStartedPayload) => {

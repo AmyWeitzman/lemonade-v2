@@ -4,7 +4,7 @@
  * message badge, and player name.
  */
 import { useSelector, useDispatch } from 'react-redux';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   AppBar,
   Toolbar,
@@ -19,6 +19,8 @@ import {
 } from '@mui/material';
 import MenuIcon from '@mui/icons-material/Menu';
 import ChatIcon from '@mui/icons-material/Chat';
+import SportsEsportsIcon from '@mui/icons-material/SportsEsports';
+import PlayerYearStatus from '../../features/game/PlayerYearStatus';
 import type { RootState } from '../../store';
 import NotificationBadge from '../../features/notifications/NotificationBadge';
 import { setChatOpen } from '../../features/messages/messagesSlice';
@@ -107,7 +109,7 @@ function MiniPitcher({ fillPercent }: { fillPercent: number }) {
 export default function TopNavBar({ onMenuClick }: Props) {
   const navigate = useNavigate();
   const dispatch = useDispatch();
-  const { username, health, stress, money, playerId } = useSelector(
+  const { username, health, stress, money, playerId, gameSessionId } = useSelector(
     (state: RootState) => state.auth,
   );
   const { data: cushion, isError: cushionFailed } = useFinancialCushion(playerId, 15_000);
@@ -173,7 +175,7 @@ export default function TopNavBar({ onMenuClick }: Props) {
         >
           <MenuIcon />
         </IconButton>
-
+        {gameSessionId && <PlayerYearStatus gameSessionId={gameSessionId} />}
         {/* Logo */}
         <Box
           sx={{ display: 'flex', alignItems: 'center', gap: 0.5, cursor: 'pointer', mr: 1, flexShrink: 0 }}
@@ -188,6 +190,11 @@ export default function TopNavBar({ onMenuClick }: Props) {
             Lemonade
           </Typography>
         </Box>
+        <Tooltip title="Game lobby">
+          <IconButton component={Link} to="/lobby" color="inherit" size="small" aria-label="Game lobby">
+            <SportsEsportsIcon />
+          </IconButton>
+        </Tooltip>
 
         {/* Push health/stress to right side */}
         <Box sx={{ flex: 1 }} />

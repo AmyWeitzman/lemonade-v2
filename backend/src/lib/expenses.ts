@@ -167,7 +167,8 @@ async function calculatePetExpenses(player: PlayerForExpenses, generalMult = 1):
   return total * generalMult;
 }
 
-function calculateGroceries(player: PlayerForExpenses, groceriesMult = 1, shoppingDiscountPct = 0): number {
+export function calculateGroceries(player: Pick<PlayerForExpenses, 'housingOwnerships' | 'children' | 'maritalStatus'>, groceriesMult = 1, shoppingDiscountPct = 0): number {
+  if ((player.housingOwnerships[0]?.housing as { type?: string } | undefined)?.type === 'parent') return 0;
   const kidsUnder18 = player.children.filter((c) => c.age < 18).length;
   const spouseCount = player.maritalStatus === 'married' ? 1 : 0;
   const householdSize = 1 + spouseCount + kidsUnder18;

@@ -62,7 +62,7 @@ const TRAIT_LABELS: Record<string, string> = {
   caution: 'Caution',
   sociability: 'Sociability',
   stressTolerance: 'Stress Tolerance',
-  goodWithKids: 'Good With Kids',
+  goodWithKids: 'Good with Kids',
   physicalAbility: 'Physical Ability',
   communication: 'Communication',
 };
