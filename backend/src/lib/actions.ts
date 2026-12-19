@@ -89,7 +89,104 @@ export function actionPay(effects: Record<string, unknown>, skills: Record<strin
   const rates = effects.incomePerBlock;
   const perBlock = rates && typeof rates === 'object' && skill >= 9 ? positive((rates as Record<string, unknown>)[tier]) : positive(rates);
   const flat = positive(effects.income) + (jobs.includes('Professor') ? positive(effects.professorIncome) : jobs.includes('Teacher') ? positive(effects.teacherIncome) : 0);
+  
+  // Handle salary formulas for career actions (musician, actor, author)
+  const salaryFormula = effects.salaryFormula as Record<string, unknown> | undefined;
+  if (salaryFormula) {
+    const income = evaluateSalaryFormula(salaryFormula, skills);
+    return { flat: flat + income, perBlock };
+  }
+  
   return { flat, perBlock };
+}
+
+/**
+ * Evaluate complex salary formulas used by career actions.
+ * Supports tier-based, skill-based, and uniform distribution formulas.
+ */
+function evaluateSalaryFormula(
+  formula: Record<string, unknown>,
+  skills: Record<string, number>,
+): number {
+  // Uniform distribution (e.g., tours: random between min and max)
+  if (typeof formula.incomeMin === 'number' && typeof formula.incomeMax === 'number' && formula.distribution === 'uniform') {
+    return Math.floor(Math.random() * (formula.incomeMax - formula.incomeMin + 1)) + formula.incomeMin;
+  }
+  
+  // Tier-based formulas (e.g., Release EP/Album)
+  const tiers = formula.tiers as Array<Record<string, unknown>> | undefined;
+  if (tiers && Array.isArray(tiers)) {
+    // Calculate total skill score from inputs
+    const inputs = formula.inputs as string[] | undefined;
+    let totalScore = 0;
+    if (inputs && Array.isArray(inputs)) {
+      for (const skillName of inputs) {
+        totalScore += skills[skillName] ?? 0;
+      }
+    } else if (formula.input && typeof formula.input === 'string') {
+      // Single skill input (e.g., charisma for opening tour)
+      totalScore = skills[formula.input] ?? 0;
+    }
+    
+    // Find matching tier
+    for (const tier of tiers) {
+      const min = typeof tier.min === 'number' ? tier.min : -Infinity;
+      const max = typeof tier.max === 'number' ? tier.max : Infinity;
+      
+      if (totalScore >= min && totalScore <= max) {
+        // Simple tier with fixed income
+        if (typeof tier.income === 'number') {
+          return tier.income;
+        }
+        
+        // Tier with income range and distribution
+        const incomeMin = typeof tier.incomeMin === 'number' ? tier.incomeMin : 0;
+        const incomeMax = typeof tier.incomeMax === 'number' ? tier.incomeMax : incomeMin;
+        const distribution = tier.distribution as string | undefined;
+        
+        if (distribution === 'uniform' || distribution === 'normal') {
+          // For normal distribution, we'll use a simple approximation
+          return Math.floor(Math.random() * (incomeMax - incomeMin + 1)) + incomeMin;
+        } else if (distribution === 'skewed_right') {
+          // Skewed right: more likely to get lower values
+          const random = Math.random() * Math.random(); // Square for skew
+          return Math.floor(random * (incomeMax - incomeMin)) + incomeMin;
+        } else if (distribution === 'skewed_left') {
+          // Skewed left: more likely to get higher values
+          const random = 1 - (Math.random() * Math.random()); // Inverse square for skew
+          return Math.floor(random * (incomeMax - incomeMin)) + incomeMin;
+        }
+        
+        return incomeMin;
+      }
+    }
+  }
+  
+  // Simple threshold-based formula (e.g., author publish criteria)
+  const inputs = formula.inputs as string[] | undefined;
+  if (inputs && Array.isArray(inputs) && tiers && tiers.length > 0) {
+    let totalScore = 0;
+    for (const skillName of inputs) {
+      totalScore += skills[skillName] ?? 0;
+    }
+    
+    const sortedTiers = [...tiers].sort((a, b) => {
+      const aMax = typeof a.max === 'number' ? a.max : Infinity;
+      const bMax = typeof b.max === 'number' ? b.max : Infinity;
+      return aMax - bMax;
+    });
+    
+    for (const tier of sortedTiers) {
+      if (typeof tier.income === 'number') {
+        const max = typeof tier.max === 'number' ? tier.max : Infinity;
+        if (totalScore <= max) {
+          return tier.income;
+        }
+      }
+    }
+  }
+  
+  return 0;
 }
 
 /** Action prices advance on the session clock, not when another game rolls over. */
