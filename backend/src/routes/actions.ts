@@ -253,6 +253,7 @@ function calculateAttributeGains(
   action: ActionRow,
   timeBlocks: number,
   effectsOverride?: Record<string, unknown>,
+  player?: FullPlayer,
 ): { skills: Record<string, number>; traits: Record<string, number> } {
   const effects = effectsOverride ?? ((action.effects ?? {}) as Record<string, unknown>);
   const skills: Record<string, number> = {};
@@ -263,6 +264,32 @@ function calculateAttributeGains(
     'bravery', 'perseverance', 'charisma', 'compassion', 'creativity', 'organization',
     'patience', 'caution', 'sociability', 'stressTolerance', 'goodWithKids', 'physicalAbility', 'communication',
   ];
+
+  // Handle program-based skill gains for schoolwork actions
+  if (effects.skillGains === 'program' && player) {
+    const activeEducation = player.educations.find((e) => e.isActive && !e.graduated);
+    if (activeEducation) {
+      const programSkills = activeEducation.program.skillGains as { automatic?: Record<string, number>; major?: Record<string, number> } | null;
+      if (programSkills) {
+        // Automatic skills (everyone gets these)
+        if (programSkills.automatic) {
+          for (const [key, val] of Object.entries(programSkills.automatic)) {
+            if (SKILL_KEYS.includes(key) && typeof val === 'number') {
+              skills[key] = (skills[key] ?? 0) + val * timeBlocks;
+            }
+          }
+        }
+        // Major skills (from chosen field of study)
+        if (programSkills.major) {
+          for (const [key, val] of Object.entries(programSkills.major)) {
+            if (SKILL_KEYS.includes(key) && typeof val === 'number') {
+              skills[key] = (skills[key] ?? 0) + val * timeBlocks;
+            }
+          }
+        }
+      }
+    }
+  }
 
   for (const [key, val] of Object.entries(effects)) {
     const perBlockMatch = key.match(/^(\w+)PerBlock$/);
@@ -1383,7 +1410,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         healthDeltaPerm += permanent;
         stressDelta += calculateStressDelta(action, tb, itemEffects, split.ptoBlocks + split.unpaidBlocks);
 
-        const { skills, traits } = calculateAttributeGains(action, tb, itemEffects);
+        const { skills, traits } = calculateAttributeGains(action, tb, itemEffects, player);
         for (const [k, v] of Object.entries(skills)) skillGains[k] = (skillGains[k] ?? 0) + v;
         for (const [k, v] of Object.entries(traits)) traitGains[k] = (traitGains[k] ?? 0) + v;
       }
