@@ -21,9 +21,7 @@ import api from '../../lib/api';
 const HARVEST_GREEN = '#4CAF50';
 const HARVEST_GOLD = '#F5A623';
 
-function fmt(n: number): string {
-  return '$' + Math.round(n).toLocaleString();
-}
+import { formatMoney as fmt } from '../../lib/money';
 
 interface Props {
   grandTotal: number;

@@ -67,7 +67,7 @@ const CATEGORY_COLORS: Record<string, { bg: string; text: string }> = {
   'wellness':            { bg: '#e0f7fa', text: '#006064' },
 };
 
-const CATEGORY_ICONS: Record<string, string> = {
+export const CATEGORY_ICONS: Record<string, string> = {
   'mental-health':      '🧠',
   'physical-health':    '❤️',
   'social-connections': '🤝',
@@ -83,7 +83,10 @@ const CATEGORY_ICONS: Record<string, string> = {
   'community':          '🏘️',
   'skill-trait':        '⚙️',
   'skill-development':  '📈',
-  'other':              '•',
+  'other':              '🔹',
+  'actor-career':       '🎬',
+  'musician-career':    '🎵',
+  'author-career':      '✍️',
   'fitness':            '💪',
   'social':             '👥',
   'creative':           '🎨',
@@ -104,11 +107,11 @@ function categoryLabel(cat: string): string {
   return icon ? `${icon} ${label}` : label;
 }
 
-function fmt(n: number) { return '$' + n.toLocaleString(); }
+import { formatCost as fmt } from '../../lib/money';
 
 // Split camelCase substrings in a sentence: physicalAbility → physical ability
 const humanizeText = (s: string) =>
-  s.replace(/([a-z])([A-Z])/g, (_, a, b) => a + ' ' + b.toLowerCase());
+  s.replace(/([a-z])([A-Z])/g, (_, a, b) => a + ' ' + b.toLowerCase()).replace(/\bgood with kids\b/gi, 'Good with Kids');
 
 // ─── Requirements formatter ───────────────────────────────────────────────────
 
@@ -136,6 +139,13 @@ function formatRequirements(reqs: Record<string, unknown>, requiresPTO: boolean)
   }
   if (reqs.hasCPRCert === true) items.push('CPR certification');
   if (reqs.inSchool === true || reqs.enrolled === true) items.push('🎓 Enrolled');
+  if (reqs.inSchool === false) items.push('Not enrolled in school');
+  if (reqs.isMarried === false) items.push('Not married');
+  if (reqs.hasCPRCert === false) items.push('No current CPR certification');
+  if (typeof reqs.minSkill === 'number') items.push(`At least one skill ≥ ${reqs.minSkill}`);
+  if (Array.isArray(reqs.eligibleProgramNames) && reqs.eligibleProgramNames.length) {
+    items.push(`🎓 Enrolled: ${reqs.eligibleProgramNames.join(' / ')}`);
+  }
   if (Array.isArray(reqs.eligibleProgramTypes) && reqs.eligibleProgramTypes.length > 0) {
     const labels = (reqs.eligibleProgramTypes as string[]).map((t) => PROGRAM_TYPE_LABELS[t] ?? t);
     items.push(`🎓 Enrolled: ${labels.join('/')}`);
@@ -168,7 +178,7 @@ function formatRequirements(reqs: Record<string, unknown>, requiresPTO: boolean)
     ['physicalAbility', 'Physical ability'],
     ['compassion', 'Compassion'],
     ['caution', 'Caution'],
-    ['goodWithKids', 'Good with kids'],
+    ['goodWithKids', 'Good with Kids'],
     ['patience', 'Patience'],
     ['stressTolerance', 'Stress tolerance'],
   ];
@@ -176,10 +186,31 @@ function formatRequirements(reqs: Record<string, unknown>, requiresPTO: boolean)
     if (typeof reqs[key] === 'number') items.push(`${label} ≥ ${reqs[key]}`);
   });
 
+  if (reqs.traits && typeof reqs.traits === 'object') {
+    Object.entries(reqs.traits).forEach(([key, value]) => items.push(`${formatKey(key)} ≥ ${value}`));
+  }
+
   if (Array.isArray(reqs.other) && reqs.other.length > 0) {
     (reqs.other as string[]).forEach((s) => items.push(s));
   }
 
+  const displayed = new Set(['minAge', 'maxAge', 'health', 'isMarried', 'certifications', 'hasCPRCert', 'inSchool', 'enrolled',
+    'eligibleProgramTypes', 'eligibleProgramNames', 'eligibleHousingNames', 'hasPool', 'hasSolarPanels', 'hasGrandkids',
+    'minCarSeatsForFamily', 'location', 'job', 'skills', 'traits', 'minSkill', 'other', 'hasPTOOrUnpaidTimeBlocks',
+    'hasPTODaysAvailable', 'ptoOrUnpaidTimeBlocks', 'retiredExempt', ...namedTraits.map(([key]) => key)]);
+  if (typeof reqs.ptoOrUnpaidTimeBlocks === 'number' && requiresPTO) items.push(`${reqs.ptoOrUnpaidTimeBlocks} time-off blocks needed`);
+  const describeValue = (value: unknown): string => {
+    if (Array.isArray(value)) return value.map(describeValue).join(' / ');
+    if (value && typeof value === 'object') return Object.entries(value).map(([key, nested]) => `${formatKey(key)}: ${describeValue(nested)}`).join(', ');
+    return String(value);
+  };
+  for (const [key, value] of Object.entries(reqs)) {
+    if (displayed.has(key) || value == null) continue;
+    const label = formatKey(key.replace(/^min(?=[A-Z])/, '').replace(/^max(?=[A-Z])/, ''));
+    if (typeof value === 'boolean') items.push(`${value ? '' : 'No: '}${formatKey(key)}`);
+    else if (typeof value === 'number') items.push(`${label} ${key.startsWith('max') ? '≤' : '≥'} ${value}`);
+    else items.push(`${label}: ${describeValue(value)}`);
+  }
   return items;
 }
 
@@ -462,7 +493,8 @@ export default function ActionCard({
   // gainSuffix: for flat per-execution gains on variable actions
   const gainSuffix = isVariable ? ` ${perTBLabel}` : '';
 
-  const requirementItems = formatRequirements(reqs, requiresPTO);
+  const requirementItems = [...new Set(formatRequirements(reqs, requiresPTO))];
+  if (!requirementItems.length && !action.eligible) requirementItems.push(...new Set(action.eligibilityReasons.map(humanizeText)));
   const isBlocked = !action.eligible || ptoSplit + unpaidSplit + breakSplit < requiredTime || optionRequiredButUnset;
 
   const handleAdd = (selection?: CheckoutSelection) => {
@@ -525,7 +557,7 @@ export default function ActionCard({
             {userInput?.options?.map((o) => <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>)}
           </Select>
         </FormControl>}
-        {selectedOption?.cost !== undefined && <Typography variant="caption">Cost: ${selectedOption.cost.toLocaleString()}</Typography>}
+        {selectedOption?.cost !== undefined && <Typography variant="caption">Cost: {fmt(selectedOption.cost)}</Typography>}
       </Box>}
       {isVariable && <Slider aria-label="Total time blocks" value={totalBlocks} min={minBlocks} max={maxBlocks}
         step={increment} onChange={handleTotalChange} size="small" valueLabelDisplay="auto" />}
@@ -671,6 +703,8 @@ export default function ActionCard({
             }
             return null;
           })()}
+          {(action.pay?.flat ?? 0) > 0 && <Chip label={`💵 Earn ${fmt(action.pay!.flat)}`} size="small" color="success" variant="outlined" />}
+          {(action.pay?.perBlock ?? 0) > 0 && <Chip label={`💵 Earn ${fmt(action.pay!.perBlock)} per TB`} size="small" color="success" variant="outlined" />}
           {lemonsLabel && (
             <Chip label={lemonsLabel} size="small" sx={{ fontSize: '0.8rem', bgcolor: '#fff9c4' }} />
           )}
@@ -726,21 +760,9 @@ export default function ActionCard({
             </Typography>
             <Stack direction="row" flexWrap="wrap" gap={0.5}>
               {requirementItems.map((item, i) => (
-                <Chip key={i} label={item} size="small" sx={{ fontSize: '0.8rem', bgcolor: '#ede7f6', color: '#4a148c', fontWeight: 500 }} />
+                <Chip key={i} label={item} size="small" sx={{ maxWidth: '100%', height: 'auto', minHeight: 24, fontSize: '0.8rem', bgcolor: '#ede7f6', color: '#4a148c', fontWeight: 500, '& .MuiChip-label': { whiteSpace: 'normal' } }} />
               ))}
             </Stack>
-          </Box>
-        )}
-
-        {/* Eligibility reasons */}
-        {!action.eligible && action.eligibilityReasons.length > 0 && (
-          <Box sx={{ mb: 1 }}>
-            {action.eligibilityReasons.slice(0, 2).map((r, i) => (
-              <Typography key={i} variant="body2" color="error.main" display="block">• {humanizeText(r)}</Typography>
-            ))}
-            {action.eligibilityReasons.length > 2 && (
-              <Typography variant="body2" color="text.secondary">+{action.eligibilityReasons.length - 2} more…</Typography>
-            )}
           </Box>
         )}
 

@@ -21,9 +21,7 @@ const HARVEST = {
   brown: '#795548',
 };
 
-function fmt(n: number): string {
-  return '$' + Math.round(n).toLocaleString();
-}
+import { formatMoney as fmt } from '../../lib/money';
 
 interface StatCardProps {
   icon: React.ReactNode;

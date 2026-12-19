@@ -31,6 +31,8 @@ import {
 } from '../lib/financials';
 import { getHouseholdVehicles, getRequiredActions } from '../lib/actionRequirements';
 import { getActionTimeBudget } from '../lib/actionTimeBudget';
+import { currentTimeItems } from '../lib/timeAllocations';
+import { moneyText } from '../lib/moneyText';
 import type { ParentContributions } from '../lib/playerInit';
 import { calculateMandatoryExpenses } from '../lib/expenses';
 import { calculateRecommendedPerPlayer } from '../lib/pitcher';
@@ -325,7 +327,7 @@ router.post(
           type: 'warning',
           category: 'finances',
           title: 'Loan Created',
-          message: `You took out a loan of $${amount.toLocaleString()}. Interest rate: 8%/yr, minimum payment: 5%/yr.`,
+           message: `You took out a loan of $${moneyText(amount)}. Interest rate: 8%/yr, minimum payment: 5%/yr.`,
         },
         getIO(),
       );
@@ -377,7 +379,7 @@ router.post(
 
       if (totalPayment > player.money) {
         res.status(400).json({
-          error: `Insufficient funds. Total payment $${totalPayment.toLocaleString()} exceeds available money $${player.money.toLocaleString()}`,
+          error: `Insufficient funds. Total payment $${moneyText(totalPayment)} exceeds available money $${moneyText(player.money)}`,
         });
         return;
       }
@@ -444,7 +446,7 @@ router.post(
     try {
       if (amount > player.money) {
         res.status(400).json({
-          error: `Insufficient funds. Cannot contribute $${amount.toLocaleString()} from $${player.money.toLocaleString()}`,
+          error: `Insufficient funds. Cannot contribute $${moneyText(amount)} from $${moneyText(player.money)}`,
         });
         return;
       }
@@ -518,7 +520,7 @@ router.post(
     try {
       if (amount > player.retirementSavings) {
         res.status(400).json({
-          error: `Insufficient retirement savings. Cannot withdraw $${amount.toLocaleString()} from $${player.retirementSavings.toLocaleString()}`,
+          error: `Insufficient retirement savings. Cannot withdraw $${moneyText(amount)} from $${moneyText(player.retirementSavings)}`,
         });
         return;
       }
@@ -567,7 +569,7 @@ router.post(
               type: 'penalty',
               amount: penaltyAmount,
               balanceAfter: newRetirementBalance,
-              reason: `10% early withdrawal penalty on $${amount.toLocaleString()} withdrawn at age ${player.age}`,
+              reason: `10% early withdrawal penalty on $${moneyText(amount)} withdrawn at age ${player.age}`,
             },
           });
         }
@@ -580,7 +582,7 @@ router.post(
             type: 'warning',
             category: 'finances',
             title: 'Early Withdrawal Penalty',
-            message: `You withdrew $${amount.toLocaleString()} from retirement before age 65. A 10% penalty of $${penaltyAmount.toLocaleString()} will be charged next year.`,
+            message: `You withdrew $${moneyText(amount)} from retirement before age 65. A 10% penalty of $${moneyText(penaltyAmount)} will be charged next year.`,
             persistent: true,
           },
           getIO(),
@@ -729,7 +731,7 @@ router.post(
 
       if (totalAllocated < grandTotal) {
         res.status(400).json({
-          error: `Insufficient allocation. Need $${grandTotal.toLocaleString()}, allocated $${totalAllocated.toLocaleString()}`,
+          error: `Insufficient allocation. Need $${moneyText(grandTotal)}, allocated $${moneyText(totalAllocated)}`,
           required: grandTotal,
           allocated: totalAllocated,
           shortfall: grandTotal - totalAllocated,
@@ -741,14 +743,14 @@ router.post(
       const availableMoney = player.money + fullPlayer.projectedIncome - fullPlayer.unpaidLeavePayReduction;
       if (fromMoney > availableMoney) {
         res.status(400).json({
-          error: `Cannot pay $${fromMoney.toLocaleString()} from money — only $${availableMoney.toLocaleString()} available`,
+          error: `Cannot pay $${moneyText(fromMoney)} from money — only $${moneyText(availableMoney)} available`,
         });
         return;
       }
 
       if (fromRetirement > player.retirementSavings) {
         res.status(400).json({
-          error: `Cannot pay $${fromRetirement.toLocaleString()} from retirement — only $${player.retirementSavings.toLocaleString()} available`,
+          error: `Cannot pay $${moneyText(fromRetirement)} from retirement — only $${moneyText(player.retirementSavings)} available`,
         });
         return;
       }
@@ -787,6 +789,9 @@ router.post(
         });
         if (!settled.count) throw new ExpensesConflict();
 
+        const items = await currentTimeItems(tx, fullPlayer, session.currentYear, time);
+        await tx.yearlyTimeAllocation.create({ data: { playerId: player.id, year: session.currentYear, items } });
+
         // Apply loan interest to all loans
         for (const loanResult of loanResults) {
           await tx.loan.update({
@@ -822,7 +827,7 @@ router.post(
                 type: 'penalty',
                 amount: earlyPenalty,
                 balanceAfter: newRetirement,
-                reason: `10% early withdrawal penalty on $${fromRetirement.toLocaleString()} used for expenses`,
+                reason: `10% early withdrawal penalty on $${moneyText(fromRetirement)} used for expenses`,
               },
             });
           }
@@ -885,7 +890,7 @@ router.post(
             type: 'warning',
             category: 'finances',
             title: 'Early Retirement Withdrawal',
-            message: `Used $${fromRetirement.toLocaleString()} from retirement savings before age 65. A 10% penalty of $${earlyPenalty.toLocaleString()} will be charged next year.`,
+            message: `Used $${moneyText(fromRetirement)} from retirement savings before age 65. A 10% penalty of $${moneyText(earlyPenalty)} will be charged next year.`,
             persistent: true,
           },
           getIO(),
@@ -1017,7 +1022,7 @@ router.post(
 
       if (amount > player.money) {
         res.status(400).json({
-          error: `Insufficient funds. Cannot contribute $${amount.toLocaleString()} from $${player.money.toLocaleString()}`,
+          error: `Insufficient funds. Cannot contribute $${moneyText(amount)} from $${moneyText(player.money)}`,
         });
         return;
       }

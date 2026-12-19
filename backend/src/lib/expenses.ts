@@ -167,7 +167,8 @@ async function calculatePetExpenses(player: PlayerForExpenses, generalMult = 1):
   return total * generalMult;
 }
 
-function calculateGroceries(player: PlayerForExpenses, groceriesMult = 1, shoppingDiscountPct = 0): number {
+export function calculateGroceries(player: Pick<PlayerForExpenses, 'housingOwnerships' | 'children' | 'maritalStatus'>, groceriesMult = 1, shoppingDiscountPct = 0): number {
+  if ((player.housingOwnerships[0]?.housing as { type?: string } | undefined)?.type === 'parent') return 0;
   const kidsUnder18 = player.children.filter((c) => c.age < 18).length;
   const spouseCount = player.maritalStatus === 'married' ? 1 : 0;
   const householdSize = 1 + spouseCount + kidsUnder18;
@@ -302,20 +303,20 @@ export async function calculateMandatoryExpenses(
     }
   }
 
-  const healthInsurance = calculateHealthInsuranceCost(player, healthcareMult);
+  const healthInsurance = Math.round(calculateHealthInsuranceCost(player, healthcareMult));
   const childcare = calculateChildcareCosts(player);
 
   const kidsUnder18 = player.children.filter((c) => c.age < 18).length;
-  const childExpenses = kidsUnder18 * 11000 * generalMult;
-  const petExpenses = await calculatePetExpenses(player, generalMult);
+  const childExpenses = Math.round(kidsUnder18 * 11000 * generalMult);
+  const petExpenses = Math.round(await calculatePetExpenses(player, generalMult));
 
   // Apply household shopping discount (once, not per person)
   const shoppingDiscount = await getHouseholdShoppingDiscount(player);
-  const groceries = calculateGroceries(player, groceriesMult, shoppingDiscount);
+  const groceries = Math.round(calculateGroceries(player, groceriesMult, shoppingDiscount));
 
   const spouseCount = player.maritalStatus === 'married' ? 1 : 0;
-  const miscellaneous = (1 + spouseCount) * 1200 * generalMult;
-  const chronicConditions = calculateChronicConditionCosts(player, healthcareMult);
+  const miscellaneous = Math.round((1 + spouseCount) * 1200 * generalMult);
+  const chronicConditions = Math.round(calculateChronicConditionCosts(player, healthcareMult));
   const tuition = calculateTuition(player);
 
   let spouseTuition = 0;
@@ -330,7 +331,7 @@ export async function calculateMandatoryExpenses(
     if (spouse?.certifications?.includes('CPR')) {
       const spouseCprYear = spouse.spouseCprYear;
       if (spouseCprYear !== undefined && session.currentYear - spouseCprYear >= CPR_RENEWAL_INTERVAL_YEARS) {
-        spouseCprRenewal = CPR_RENEWAL_COST * generalMult;
+        spouseCprRenewal = Math.round(CPR_RENEWAL_COST * generalMult);
       }
     }
   }
@@ -341,14 +342,14 @@ export async function calculateMandatoryExpenses(
   const taxes = calculateTaxes({ income, filingStatus, taxBrackets }).totalTax;
 
   const taxPrepFee =
-    calculateTaxPreparationFee({
+    Math.round(calculateTaxPreparationFee({
       age: player.age,
       filingStatus,
       income,
       hasLoans: player.loans.length > 0,
       jobCount: player.employments.length,
       hasAccountingExperience: hasAccountingExperience(player),
-    }) * generalMult;
+    }) * generalMult);
 
   // Early retirement withdrawal penalty from prior year (Req 37.8)
   // Penalty is charged the following year, not the year of withdrawal

@@ -62,7 +62,7 @@ function buildQueryParams(
 }
 
 function fmtSalary(n: number): string {
-  return '$' + n.toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 // ─── Current Employment Panel ─────────────────────────────────────────────────

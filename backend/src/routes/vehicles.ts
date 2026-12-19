@@ -250,7 +250,7 @@ router.post(
         return;
       }
 
-      const purchasePrice = vehicle.purchasePrice;
+      const purchasePrice = vehicle.purchasePrice === null ? null : Math.round(vehicle.purchasePrice);
       if (purchasePrice === null) {
         res.status(400).json({ error: 'This vehicle has no purchase price' });
         return;

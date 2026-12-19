@@ -263,7 +263,7 @@ router.put(
           return;
         }
 
-        const purchasePrice = newVehicle.purchasePrice ?? 0;
+        const purchasePrice = Math.round(newVehicle.purchasePrice ?? 0);
 
         const currentPlayer = await prisma.player.findUnique({
           where: { id: player.id },

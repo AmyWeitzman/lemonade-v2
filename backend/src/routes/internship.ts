@@ -13,6 +13,7 @@ import { authorize } from '../middleware/authorize';
 import { validatePlayerAlive } from '../middleware/validatePlayerAlive';
 import { getIO } from '../socket';
 import { sendNotification } from '../lib/yearCycle';
+import { ActionTimeConflict, recordStandaloneActionTime } from '../lib/standaloneActionTime';
 import {
   checkInternshipEligibility,
 } from '../lib/internship';
@@ -130,6 +131,9 @@ router.post(
 
       // Persist changes in transaction
       await prisma.$transaction(async (tx) => {
+        await recordStandaloneActionTime(tx, { playerId: player.id, actionName: internshipAction.name,
+          blocks: INTERNSHIP_TIME_BLOCKS, lemons: INTERNSHIP_LEMONS, expectedUpdate: player.updatedAt,
+          workBlocksFreed: player.employments.reduce((sum, job) => sum + (job.isPartTime ? 2 : 4), 0) });
         // Update player: set didInternshipThisYear, apply skill gains, grant lemons
         await tx.player.update({
           where: { id: player.id },
@@ -209,6 +213,7 @@ router.post(
           : 'Internship complete.',
       });
     } catch (err) {
+      if (err instanceof ActionTimeConflict) { res.status(409).json({ error: err.message }); return; }
       console.error('[internship/execute]', err);
       res.status(500).json({ error: 'Internal server error' });
     }

@@ -14,6 +14,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import type { RootState } from '../../store';
 import { setCartItemSelection } from './actionsSlice';
 import api from '../../lib/api';
+import GameEmoji from '../../components/GameEmoji';
 
 type Kind = 'housing' | 'transport';
 export interface AcquisitionSelection {
@@ -111,7 +112,7 @@ export default function GetHousingTransportPicker({
   return (
     <Dialog open={open} onClose={pending ? undefined : onClose} maxWidth="sm" fullWidth>
       <DialogTitle sx={{ fontWeight: 700 }}>
-        {kind === 'housing' ? '🏠 Choose your housing' : '🚗 Choose your transportation'}
+         {kind === 'housing' ? <><GameEmoji emoji="🏠" /> Choose your housing</> : '🚗 Choose your transportation'}
       </DialogTitle>
       <DialogContent dividers>
         {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}

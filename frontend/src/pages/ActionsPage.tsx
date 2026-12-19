@@ -18,7 +18,9 @@ import ClearIcon from '@mui/icons-material/Clear';
 import ShoppingCartIcon from '@mui/icons-material/ShoppingCart';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
+import InsightsIcon from '@mui/icons-material/Insights';
 import { useDispatch, useSelector } from 'react-redux';
+import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { RootState } from '../store';
 import {
@@ -32,6 +34,8 @@ import { setGameState } from '../features/game/gameSlice';
 import ActionCard from '../features/actions/ActionCard';
 import ActionFilters from '../features/actions/ActionFilters';
 import TimeBlockVisualizer from '../features/actions/TimeBlockVisualizer';
+import TimeBlockHistoryDialog from '../features/actions/TimeBlockHistoryDialog';
+import { planTime, type TimeBucket, type TimeItem } from '../features/actions/timeAllocations';
 import ActionGuidance, { type GuidanceItem } from '../features/actions/ActionGuidance';
 import FinancialCushionTip from '../features/actions/FinancialCushionTip';
 import { financialCushionKey } from '../features/finances/useFinancialCushion';
@@ -176,6 +180,7 @@ export default function ActionsPage() {
   }, [dispatch]);
 
   // ── Time blocks ────────────────────────────────────────────────────────────
+  const [historyOpen, setHistoryOpen] = useState(false);
   const { data: tbData, isLoading: tbLoading, isError: tbError } = useQuery({
     queryKey: ['timeBlocks', playerId],
     queryFn: async () => {
@@ -186,6 +191,8 @@ export default function ActionsPage() {
         actionTime: { activityBlocks: number; schoolBreakBlocks: number; unpaidBlocks: number; ptoBlocks: number; usedActivity: number; usedBreak: number; paidUsed: number; unpaidUsed: number };
         requiredActions?: Array<{ actionName: string; blocks: number; reason: string }>;
         reservedBlocks?: number;
+        allocations: TimeItem[];
+        cartBuckets: Record<string, TimeBucket>;
       } & PTOInfo;
     },
     enabled: !!playerId,
@@ -285,8 +292,9 @@ export default function ActionsPage() {
         totalTimeBlocks: number;
         availableTimeBlocks: number;
         totalCost: number;
-        availableMoney: number;
-        errors: string[];
+         availableMoney: number;
+         errors: string[];
+         movingBlocks?: number;
       };
     },
     enabled: cart.length > 0 && !!gameSessionId,
@@ -307,6 +315,7 @@ export default function ActionsPage() {
     skillGains: Record<string, number>;
     traitGains: Record<string, number>;
     totalCost: number;
+    incomeEarned?: number;
     newMoney?: number;
     totalTimeBlocks: number;
   }
@@ -318,12 +327,13 @@ export default function ActionsPage() {
     queryClient.invalidateQueries({ queryKey: ['recommendedActions', gameSessionId] });
     queryClient.invalidateQueries({ queryKey: financialCushionKey(playerId) });
     queryClient.invalidateQueries({ queryKey: ['timeBlocks'] });
+    queryClient.invalidateQueries({ queryKey: ['timeBlockHistory'] });
     queryClient.invalidateQueries({ queryKey: ['cartValidation'] });
     for (const key of ['housing', 'playerHousing', 'vehicles', 'vehiclesOwned', 'playerBasic', 'education', 'educationCheckout', 'educationPrograms', 'playerEducation']) {
       queryClient.invalidateQueries({ queryKey: [key] });
     }
 
-    const newMoney = data.newMoney ?? money - data.totalCost;
+    const newMoney = data.newMoney ?? money - data.totalCost + (data.incomeEarned ?? 0);
     dispatch(setPlayerStats({ money: newMoney }));
     if (data.pitcherLemons !== undefined) dispatch(setGameState({ pitcherLemons: data.pitcherLemons, pitcherGoal: data.pitcherGoal }));
 
@@ -332,6 +342,7 @@ export default function ActionsPage() {
       educationProgramName: data.educationProgramName,
       divorceScheduled: data.divorceScheduled,
       totalLemonsEarned: data.lemonsEarned,
+      incomeEarned: data.incomeEarned,
       healthDelta,
       stressDelta: data.stressChange,
       skillGains: data.skillGains,
@@ -487,14 +498,14 @@ export default function ActionsPage() {
   }, [dispatch]);
 
   const cartCount = cart.length;
-  const totalBlocks = tbData?.actionTime?.activityBlocks ?? 0;
-  const cartUsedBlocks = cart.reduce((s, i) => s + i.timeBlocks, 0);
   const cartPtoUsed = cart.reduce((s, i) => s + i.ptoBlocks, 0);
   const ptoRemaining = tbData?.ptoRemaining ?? 0;
   const unpaidRemaining = tbData?.actionTime?.unpaidBlocks ?? 0;
   const breaksRemaining = tbData?.actionTime?.schoolBreakBlocks ?? 0;
   const committedUnpaid = cart.reduce((s, i) => s + (i.unpaidBlocks ?? 0), 0);
   const committedBreaks = cart.reduce((s, i) => s + (i.schoolBreakBlocks ?? 0), 0);
+  const schedule = tbData && planTime(tbData.breakdown.total, tbData.allocations, cart, tbData.cartBuckets, requiredActions, validationData?.movingBlocks);
+  const remaining = schedule?.items.reduce((sum, item) => sum + (item.category === 'unused' ? item.blocks : 0), 0);
 
   if (!gameSessionId) {
     return (
@@ -508,7 +519,7 @@ export default function ActionsPage() {
     <Box sx={{ minHeight: '100vh', bgcolor: (t) => t.palette.primary.light, p: { xs: 2, md: 3 }, pb: 10 }}>
     <Box sx={{ maxWidth: 1400, mx: 'auto' }}>
       {/* Page header */}
-      <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 2 }}>
+      <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1} sx={{ mb: 2 }}>
         <Box>
           <Typography variant="h5" fontWeight={700}>📅 Squeeze the Day</Typography>
           <Typography variant="body2" color="text.secondary">
@@ -516,13 +527,16 @@ export default function ActionsPage() {
           </Typography>
         </Box>
         {/* Activity blocks summary */}
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Chip
-            label={`${totalBlocks} activity blocks left`}
-            color={cartUsedBlocks > totalBlocks ? 'error' : cartUsedBlocks > totalBlocks * 0.8 ? 'warning' : 'default'}
-            variant="outlined"
-            sx={{ fontWeight: 600 }}
-          />
+        <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
+          <Stack direction="row" gap={0.5} alignItems="center">
+            <Tooltip title="View History">
+              <Button variant="contained" aria-label="View time block history" size="small" onClick={() => setHistoryOpen(true)} sx={{ minWidth: 36, px: 1 }}>
+                <InsightsIcon fontSize="small" />
+              </Button>
+            </Tooltip>
+            <Chip label={remaining === undefined ? 'Blocks left: —' : `${remaining} ${remaining === 1 ? 'block' : 'blocks'} left`}
+              color={schedule?.overbooked ? 'error' : 'default'} variant="outlined" sx={{ fontWeight: 600 }} />
+          </Stack>
           <Chip
             label={`🏖️ ${cartPtoUsed} / ${ptoRemaining} PTO used`}
             color={cartPtoUsed > ptoRemaining ? 'error' : ptoRemaining === 0 ? 'default' : 'default'}
@@ -536,15 +550,9 @@ export default function ActionsPage() {
 
       {/* Time block visualizer */}
       <Box sx={{ mb: 2 }}>
-        <TimeBlockVisualizer
-          breakdown={tbData?.breakdown ?? null}
-          loading={tbLoading}
-          usedActivityBlocks={cartUsedBlocks + committedBreaks + (tbData?.actionTime?.usedActivity ?? 0) + (tbData?.actionTime?.usedBreak ?? 0) + (tbData?.actionTime?.paidUsed ?? 0) + (tbData?.actionTime?.unpaidUsed ?? 0)}
-          reservedBlocks={requiredActions
-            .filter((r) => !cart.some((i) => i.actionName === r.actionName))
-            .reduce((s, r) => s + r.blocks, 0)}
-        />
+        <TimeBlockVisualizer items={schedule?.items} overbooked={schedule?.overbooked} loading={tbLoading} />
       </Box>
+      <TimeBlockHistoryDialog open={historyOpen} onClose={() => setHistoryOpen(false)} playerId={playerId} />
 
        {/* Tips & Guidance (collapsible) */}
       <Paper variant="outlined" sx={{ mb: 2, borderRadius: 2, bgcolor: 'rgba(255,255,255,0.7)' }}>
@@ -637,9 +645,15 @@ export default function ActionsPage() {
          recommendedError={recommendations.isError}
          selectedId={selectedGuidance?.id}
          onSelect={selectGuidance}
-       />
+        />
 
-       {/* Search bar */}
+        {tbData && requiredActions.some(({ actionName, blocks }) => actionName === 'Get Housing' && blocks > tbData.actionTime.activityBlocks + tbData.actionTime.schoolBreakBlocks) && (
+          <Alert severity="warning" sx={{ mb: 2 }} action={<Button component={Link} to="/housing" color="inherit">Open Housing</Button>}>
+            You need to move but don’t have enough time blocks for Get Housing. Choose an eligible place directly on the Housing page to continue this year.
+          </Alert>
+        )}
+
+        {/* Search bar */}
        <DebouncedSearchInput key={`${gameSessionId}:${searchReset}`} initialValue={filters.search} onSearch={handleSearch} />
 
       {/* Filters */}

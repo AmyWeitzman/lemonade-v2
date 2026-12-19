@@ -138,7 +138,7 @@ export function checkHousingEligibility(
   if (housing.type === 'parent' && player.parentMaxAge !== undefined) {
     if (player.parentMaxAge === null) {
       reasons.push(`Your parents aren't able to house you — you'll need to find your own place.`);
-    } else if (player.parentMaxAge >= 0 && player.age > player.parentMaxAge) {
+    } else if (player.parentMaxAge >= 0 && player.age >= player.parentMaxAge) {
       reasons.push(
         `Your parents expected you out by age ${player.parentMaxAge}. You need to move out.`,
       );
@@ -159,7 +159,7 @@ export function checkHousingEligibility(
       player.parentMaxAge === -1 ||
       (typeof player.parentMaxAge === 'number' &&
         player.parentMaxAge >= 0 &&
-        player.age <= player.parentMaxAge);
+        player.age < player.parentMaxAge);
     if (hasParentOption) {
       reasons.push(`A friend's couch is a last resort — you can still live with your parents.`);
     }

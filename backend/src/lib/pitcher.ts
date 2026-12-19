@@ -139,12 +139,13 @@ export async function recalculatePitcherGoal(sessionId: string): Promise<void> {
  *
  * Players can earn a new grace year every time they recover and then miss again.
  *
- * Returns 'met' | 'grace' | 'ended'.
+ * Returns the outcome and a broadcast callback to run after the transaction commits.
  */
-export async function checkYearEndPitcher(
+export async function settleYearEndPitcher(
+  tx: Prisma.TransactionClient,
   sessionId: string,
-): Promise<'met' | 'grace' | 'ended'> {
-  const session = await prisma.gameSession.findUnique({
+): Promise<{ outcome: 'met' | 'grace' | 'ended'; broadcast?: () => void }> {
+  const session = await tx.gameSession.findUnique({
     where: { id: sessionId },
     select: {
       pitcherCurrentLemons: true,
@@ -160,46 +161,42 @@ export async function checkYearEndPitcher(
 
   if (goalMet) {
     // Reset lemons and clear grace year status for the new year
-    await prisma.gameSession.update({
+    await tx.gameSession.update({
       where: { id: sessionId },
       data: { pitcherCurrentLemons: 0, pitcherInGraceYear: false },
     });
-    return 'met';
+    return { outcome: 'met' };
   }
 
   // Goal missed — consecutive miss while already in grace year → game over
   if (session.pitcherInGraceYear) {
-    await prisma.gameSession.update({
+    await tx.gameSession.update({
       where: { id: sessionId },
       data: { status: 'ended', endReason: 'pitcher_failed' },
     });
 
-    const io = getIO();
-    emitToGame(io, sessionId, 'gameEnded', {
+    return { outcome: 'ended', broadcast: () => emitToGame(getIO(), sessionId, 'gameEnded', {
       reason: 'pitcher_failed',
       finalStats: {
         currentLemons: session.pitcherCurrentLemons,
         yearlyGoal: session.pitcherYearlyGoal,
         year: session.currentYear,
       },
-    });
-
-    return 'ended';
+    }) };
   }
 
   // First miss — enter grace year
-  await prisma.gameSession.update({
+  await tx.gameSession.update({
     where: { id: sessionId },
     data: { pitcherInGraceYear: true },
   });
 
-  const livingPlayers = await prisma.player.findMany({
+  const livingPlayers = await tx.player.findMany({
     where: { gameSessionId: sessionId, isAlive: true },
     select: { id: true },
   });
 
-  const io = getIO();
-  emitToGame(io, sessionId, 'pitcherUpdated', {
+  return { outcome: 'grace', broadcast: () => emitToGame(getIO(), sessionId, 'pitcherUpdated', {
     currentLemons: session.pitcherCurrentLemons,
     yearlyGoal: session.pitcherYearlyGoal,
     graceYearUsed: true,
@@ -208,7 +205,5 @@ export async function checkYearEndPitcher(
       session.pitcherYearlyGoal,
       livingPlayers.length,
     ),
-  });
-
-  return 'grace';
+  }) };
 }

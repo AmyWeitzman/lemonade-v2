@@ -4,6 +4,7 @@
  */
 import { useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Badge,
   IconButton,
@@ -20,10 +21,9 @@ import {
 import NotificationsIcon from '@mui/icons-material/Notifications';
 import CloseIcon from '@mui/icons-material/Close';
 import type { RootState, AppDispatch } from '../../store';
-import { dismissNotification } from './notificationsSlice';
-import axios from 'axios';
-
-const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:3001';
+import { dismissNotification, type Notification } from './notificationsSlice';
+import api from '../../lib/api';
+import { useGoodDeedStatus } from '../game/GoodDeeds';
 
 const typeColors: Record<string, 'default' | 'primary' | 'secondary' | 'error' | 'info' | 'success' | 'warning'> = {
   info: 'info',
@@ -38,23 +38,29 @@ interface NotificationBadgeProps {
 
 export default function NotificationBadge({ tooltipTitle = 'Notifications' }: NotificationBadgeProps) {
   const dispatch = useDispatch<AppDispatch>();
-  const notifications = useSelector((state: RootState) => state.notifications.items);
+  const client = useQueryClient();
+  const { playerId, gameSessionId } = useSelector((state: RootState) => state.auth);
+  const savedNotifications = useSelector((state: RootState) => state.notifications.items);
+  const { data } = useGoodDeedStatus(gameSessionId, playerId);
+  const notifications: Notification[] = [
+    ...(data?.actionReminders ?? []).map((reminder): Notification => ({
+      ...reminder, id: `action-reminder:${reminder.title}`, playerId: playerId ?? '', category: 'year',
+      type: 'warning', persistent: true, dismissible: false,
+    })),
+    ...savedNotifications,
+  ];
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
 
   const persistentCount = notifications.filter((n) => n.persistent).length;
 
   const handleDismiss = async (id: string) => {
     try {
-      const token = localStorage.getItem('token');
-      await axios.post(
-        `${API_BASE}/api/notifications/${id}/dismiss`,
-        {},
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
+      await api.post(`/notifications/${id}/dismiss`);
+      dispatch(dismissNotification(id));
+      void client.invalidateQueries({ queryKey: ['notifications', playerId] });
     } catch {
       // best-effort
     }
-    dispatch(dismissNotification(id));
   };
 
   return (
@@ -129,7 +135,7 @@ export default function NotificationBadge({ tooltipTitle = 'Notifications' }: No
                     </Typography>
                   }
                 />
-                <ListItemSecondaryAction>
+                {n.dismissible !== false && <ListItemSecondaryAction>
                   <IconButton
                     edge="end"
                     size="small"
@@ -138,7 +144,7 @@ export default function NotificationBadge({ tooltipTitle = 'Notifications' }: No
                   >
                     <CloseIcon fontSize="small" />
                   </IconButton>
-                </ListItemSecondaryAction>
+                </ListItemSecondaryAction>}
               </ListItem>
             ))}
           </List>

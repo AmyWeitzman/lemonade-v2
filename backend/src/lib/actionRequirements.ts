@@ -1,11 +1,12 @@
 /**
  * Required actions for a player this year — things they MUST do before the year
  * can end (get housing once they've aged out of / can't use their parents', get
- * transportation in year 1). The Actions page reserves the time blocks these
+ * transportation when they have none). The Actions page reserves the time blocks these
  * need so a player can never spend their last blocks elsewhere and get stuck.
  */
 import { GET_HOUSING_ACTION, GET_TRANSPORT_ACTION } from './acquisitionActions';
 import { hasCertification } from './certifications';
+import { parentalHousingDeadlineReached } from './housingRules';
 
 export const CPR_ACTION = 'Get CPR Certification';
 
@@ -13,6 +14,11 @@ export interface RequiredAction {
   actionName: string;
   blocks: number;
   reason: string;
+}
+
+export function discretionaryActivityBlocks(budget: { activityBlocks: number; schoolBreakBlocks: number }, required: RequiredAction[]): number {
+  const reserved = required.reduce((sum, action) => sum + action.blocks, 0);
+  return Math.max(0, Math.min(budget.activityBlocks, budget.activityBlocks + budget.schoolBreakBlocks - reserved));
 }
 
 const GET_HOUSING_BLOCKS = 2;
@@ -39,10 +45,7 @@ export function getRequiredActions(input: RequiredActionsInput): RequiredAction[
 
   const agedOutOfParents =
     input.activeHousingType === 'parent' &&
-    (input.parentMaxAge === null ||
-      (typeof input.parentMaxAge === 'number' &&
-        input.parentMaxAge >= 0 &&
-        input.age > input.parentMaxAge));
+    parentalHousingDeadlineReached(input.age, input.parentMaxAge);
   const couchExpired =
     input.activeHousingType === 'couch' && input.couchSurfYearsUsed >= 2;
   const capacity = getCapacityIssues(input);
@@ -54,19 +57,17 @@ export function getRequiredActions(input: RequiredActionsInput): RequiredAction[
       actionName: GET_HOUSING_ACTION,
       blocks: GET_HOUSING_BLOCKS,
       reason: agedOutOfParents
-        ? input.parentMaxAge === null ? 'Your parents can’t offer you a place to stay.' : `Your parents only let you stay through age ${input.parentMaxAge}.`
+        ? input.parentMaxAge === null ? 'Your parents can’t offer you a place to stay.' : `Your parents expect you to move out by age ${input.parentMaxAge}. Choose new housing this year.`
         : couchExpired
           ? 'You’ve reached the two-year limit on your friend’s couch.'
           : capacityReason ?? (input.parentMaxAge === null ? 'Your parents can’t offer you a place to stay.' :
-            typeof input.parentMaxAge === 'number' && input.parentMaxAge >= 0 && input.age > input.parentMaxAge
-              ? `Your parents only let you stay through age ${input.parentMaxAge}.`
+            parentalHousingDeadlineReached(input.age, input.parentMaxAge)
+              ? `Your parents expected you to move out by age ${input.parentMaxAge}.`
               : 'You aren’t living anywhere yet. If eligible, you can choose Parents’ Place.'),
     });
   }
 
-  // Missing transportation is a first-year requirement. An existing vehicle
-  // that no longer fits the household is a requirement in any year.
-  if (input.currentYear === 0 && !input.hasVehicle) {
+  if (!input.hasVehicle) {
     required.push({
       actionName: GET_TRANSPORT_ACTION,
       blocks: GET_TRANSPORT_BLOCKS,

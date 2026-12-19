@@ -8,6 +8,7 @@
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface ActionRequirements {
+  eligibleProgramNames?: string[];
   skills?: Record<string, number>;
   traits?: Record<string, number>;
   health?: number;
@@ -81,6 +82,35 @@ export interface ActionRow {
   discounts: unknown;
 }
 
+export function actionPay(effects: Record<string, unknown>, skills: Record<string, number>, jobs: string[]) {
+  const positive = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+  const skill = Math.max(0, ...Object.values(skills));
+  const tier = skill >= 51 ? 'skill51to100' : skill >= 31 ? 'skill31to50' : skill >= 11 ? 'skill11to30' : 'skill9to10';
+  const rates = effects.incomePerBlock;
+  const perBlock = rates && typeof rates === 'object' && skill >= 9 ? positive((rates as Record<string, unknown>)[tier]) : positive(rates);
+  const flat = positive(effects.income) + (jobs.includes('Professor') ? positive(effects.professorIncome) : jobs.includes('Teacher') ? positive(effects.teacherIncome) : 0);
+  return { flat, perBlock };
+}
+
+/** Action prices advance on the session clock, not when another game rolls over. */
+export function priceActionForYear(action: ActionRow, year: number): ActionRow {
+  const price = (value: number) => {
+    for (let step = 0; step < Math.floor(year / 3); step++) value = Math.round(value * 11 / 10);
+    return Math.round(value);
+  };
+  const input = action.userInput as ActionUserInput | null;
+  const discounts = (action.discounts ?? {}) as ActionDiscounts;
+  return { ...action, cost: price(action.cost), baseCost: action.baseCost == null ? null : price(action.baseCost),
+    userInput: input?.options ? { ...input, options: input.options.map((option) => option.cost === undefined ? option : { ...option, cost: price(option.cost) }) } : input,
+    discounts: { ...discounts,
+      ...(discounts.seniorCost === undefined ? {} : { seniorCost: price(discounts.seniorCost) }),
+      ...(discounts.hasInsurance ? { hasInsurance: { ...discounts.hasInsurance, cost: price(discounts.hasInsurance.cost) } } : {}),
+      ...(discounts.hasBike ? { hasBike: { ...discounts.hasBike, cost: price(discounts.hasBike.cost) } } : {}),
+      ...(discounts.jobDiscounts ? { jobDiscounts: Object.fromEntries(Object.entries(discounts.jobDiscounts).map(([job, cost]) => [job, price(cost)])) } : {}),
+    },
+  };
+}
+
 export interface PlayerForEligibility {
   age: number;
   health: number;
@@ -91,7 +121,7 @@ export interface PlayerForEligibility {
   isRetired: boolean;
   location: string;
   // Relations
-  educations: Array<{ isActive: boolean; graduated: boolean; programType: string }>;
+  educations: Array<{ isActive: boolean; graduated: boolean; programType: string; programName?: string }>;
   housingOwnerships: Array<{
     endAge: number | null;
     housingName: string;
@@ -229,7 +259,7 @@ export function checkActionEligibility(
     reasons.push(`Requires caution >= ${reqs.caution}`);
   }
   if (reqs.goodWithKids !== undefined && (player.traits.goodWithKids ?? 0) < reqs.goodWithKids) {
-    reasons.push(`Requires goodWithKids >= ${reqs.goodWithKids}`);
+    reasons.push(`Requires Good with Kids >= ${reqs.goodWithKids}`);
   }
   if (reqs.patience !== undefined && (player.traits.patience ?? 0) < reqs.patience) {
     reasons.push(`Requires patience >= ${reqs.patience}`);
@@ -312,6 +342,11 @@ export function checkActionEligibility(
     if (!hasEligibleProgram) {
       reasons.push(`Requires active enrollment in: ${reqs.eligibleProgramTypes.join(', ')}`);
     }
+  }
+
+  if (reqs.eligibleProgramNames?.length && !player.educations.some((e) =>
+    e.isActive && !e.graduated && reqs.eligibleProgramNames!.includes(e.programName ?? ''))) {
+    reasons.push(`Requires active enrollment in: ${reqs.eligibleProgramNames.join(', ')}`);
   }
 
   // Requires currently owning one of a specific set of homes (e.g. a suburb house
@@ -505,7 +540,7 @@ export function calculateActionCost(input: CostInput): number {
       totalCost = baseCostPerUnit;
   }
 
-  return Math.max(0, totalCost);
+  return Math.max(0, action.costFormula === 'percent_of_home_value' ? totalCost : Math.round(totalCost));
 }
 
 // ─── ActionHistory helpers ────────────────────────────────────────────────────

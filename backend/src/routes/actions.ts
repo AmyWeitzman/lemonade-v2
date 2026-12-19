@@ -21,12 +21,14 @@ import { expandCheckoutBlocks } from '../lib/checkoutBlocks';
 import { prepareEducationChange } from '../lib/educationCheckout';
 import { annualEmploymentPay, unpaidLeavePay, validateTimeOff, type ActionBlockSplit } from '../lib/actionTime';
 import { DIVORCE_ACTION, getDivorceQuote, quoteDivorceAction } from '../lib/divorce';
-import { attemptCardDrawForYear } from '../lib/cards';
 import { actionDeedReward } from '../lib/goodDeeds';
+import { actionTimeBucket } from '../lib/timeAllocations';
 import { adjustPitcherLemons } from '../lib/pitcher';
 import {
   checkActionEligibility,
   calculateActionCost,
+  actionPay,
+  priceActionForYear,
   checkFrequencyLimit,
   getSelectedOption,
   resolveActionEffects,
@@ -125,6 +127,7 @@ function buildEligibilityPlayer(player: FullPlayer, currentYear?: number): Playe
       isActive: e.isActive,
       graduated: e.graduated,
       programType: e.program.type,
+      programName: e.program.name,
     })),
     housingOwnerships: p.housingOwnerships.map((h) => ({
       endAge: h.endAge,
@@ -320,7 +323,7 @@ function resolveCartItemCost(
   costInput: Omit<Parameters<typeof calculateActionCost>[0], 'action'>,
 ): number {
   const opt = getSelectedOption(action, item.selectedOption);
-  if (opt?.cost !== undefined) return opt.cost;
+  if (opt?.cost !== undefined) return Math.round(opt.cost);
   return calculateActionCost({ action, ...costInput });
 }
 
@@ -436,7 +439,7 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
     const homeValueContext = getHomeValueContext(player);
 
     const divorce = await getDivorceQuote(player, currentYear);
-    let actions = allActions.map((a) => quoteDivorceAction(a, divorce));
+    let actions = allActions.map((a) => quoteDivorceAction(priceActionForYear(a, currentYear), divorce));
 
     if (category) {
       actions = actions.filter((a) => (a.category as string[]).includes(category));
@@ -531,9 +534,10 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
         ...a,
         requiresPTO: actionRequiresPTO(a, eligPlayer),
         eligible: eligResult.eligible,
-        eligibilityReasons: eligResult.reasons,
-        calculatedCost: cost,
-        calculatedLemons: lemons,
+             eligibilityReasons: eligResult.reasons,
+             calculatedCost: cost,
+         calculatedLemons: lemons,
+        pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, jobTitles),
       };
     });
 
@@ -605,7 +609,7 @@ router.get('/search', authorize, async (req: Request, res: Response): Promise<vo
 
         const divorce = await getDivorceQuote(player, sessionForYear?.currentYear ?? 0);
         const annotated = actions.map((row) => {
-          const a = quoteDivorceAction(row, divorce);
+           const a = quoteDivorceAction(priceActionForYear(row, sessionForYear?.currentYear ?? 0), divorce);
           const eligResult = a.name === DIVORCE_ACTION && divorce.reason
             ? { eligible: false, reasons: [divorce.reason] } : checkCheckoutEligibility(a, player, eligPlayer);
           const cost = calculateActionCost({
@@ -622,9 +626,10 @@ router.get('/search', authorize, async (req: Request, res: Response): Promise<vo
             ...a,
             requiresPTO: actionRequiresPTO(a, eligPlayer),
             eligible: eligResult.eligible,
-            eligibilityReasons: eligResult.reasons,
-            calculatedCost: cost,
-          };
+             eligibilityReasons: eligResult.reasons,
+             calculatedCost: cost,
+             pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, jobTitles),
+           };
         });
         res.json({ actions: annotated });
         return;
@@ -678,7 +683,7 @@ async function validateCart(req: Request, res: Response): Promise<void> {
       });
       const currentYear = session?.currentYear ?? 0;
       const divorce = await getDivorceQuote(player, currentYear);
-      const actions = (dbActions as unknown as ActionRow[]).map((a) => quoteDivorceAction(a, divorce));
+      const actions = (dbActions as unknown as ActionRow[]).map((a) => quoteDivorceAction(priceActionForYear(a, currentYear), divorce));
       const cheapestRentAnnual = await getCheapestRentAnnual();
       const couchYears = (player as unknown as { couchSurfYearsUsed?: number }).couchSurfYearsUsed ?? 0;
 
@@ -873,6 +878,7 @@ async function validateCart(req: Request, res: Response): Promise<void> {
         errors,
         requiredActions,
         reservedBlocks,
+        movingBlocks,
       });
     } catch (err) {
       console.error('[actions/cart/validate]', err);
@@ -1142,7 +1148,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       const dbActions = await prisma.action.findMany({ where: { id: { in: actionIds } } });
       const divorce = await getDivorceQuote(player, currentYear);
       const actionMap = new Map(
-        (dbActions as unknown as ActionRow[]).map((a) => [a.id, quoteDivorceAction(a, divorce)]),
+        (dbActions as unknown as ActionRow[]).map((a) => [a.id, quoteDivorceAction(priceActionForYear(a, currentYear), divorce)]),
       );
       const educationItems = cartItems.filter((item) => ['Pursue Education', 'Change Major'].includes(actionMap.get(item.actionId)?.name ?? ''));
       let educationChange: ReturnType<typeof prepareEducationChange> | undefined;
@@ -1346,6 +1352,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       // ── Apply effects ─────────────────────────────────────────────────────
 
       let totalLemonsEarned = 0;
+      let incomeEarned = 0;
       let goodDeedsCompleted = 0;
       const lemonsByItem: number[] = [];
       let healthDeltaTemp = 0;
@@ -1363,6 +1370,8 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         const split = resolveCartItemBlocks(action, item);
         const tb = totalBlocks(split);
         const itemEffects = resolveActionEffects(action, item.selectedOption);
+        const pay = actionPay(itemEffects, eligPlayer.skills, jobTitles);
+        incomeEarned += pay.flat + pay.perBlock * tb;
 
         const reward = actionDeedReward(calculateLemonsEarned(action, tb, itemEffects), itemEffects,
           player.goodDeedCount + goodDeedsCompleted);
@@ -1456,6 +1465,8 @@ export async function executeActions(req: Request, res: Response): Promise<void>
             ...homeValueContext,
           });
           const lemons = lemonsByItem[index];
+          const familyTimeBlocks = actionTimeBucket(action, familySize).category === 'family' &&
+            actionTimeBucket(action).category !== 'family' ? tb : 0;
 
           await tx.actionHistory.upsert({
             where: {
@@ -1472,6 +1483,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
               count: 1,
               totalCost: cost,
               totalTimeBlocks: tb,
+              familyTimeBlocks,
               ...split,
               lemonsEarned: lemons,
             },
@@ -1479,6 +1491,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
               count: { increment: 1 },
               totalCost: { increment: cost },
               totalTimeBlocks: { increment: tb },
+              familyTimeBlocks: { increment: familyTimeBlocks },
               activityBlocks: { increment: split.activityBlocks },
               ptoBlocks: { increment: split.ptoBlocks },
               unpaidBlocks: { increment: split.unpaidBlocks },
@@ -1551,7 +1564,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         await tx.player.update({
           where: { id: player.id },
           data: {
-            money: { decrement: totalCost },
+            money: { increment: incomeEarned - totalCost },
             unpaidLeavePayReduction: { increment: payReduction },
             ...(expectedBabies ? { expectedBabies, birthDueYear: currentYear + 1 } : {}),
             ...(schedulesDivorce && !divorce.reason ? {
@@ -1617,38 +1630,6 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         changes: updatedPlayer ?? {},
       });
 
-      // ── Attempt card draw ─────────────────────────────────────────────────
-
-      const cardPlayer = await prisma.player.findUnique({
-        where: { id: player.id },
-        include: {
-          vehicleOwnerships: { select: { endAge: true, vehicle: { select: { type: true } } } },
-          housingOwnerships: { select: { endAge: true, housing: { select: { type: true } } } },
-          children: { select: { age: true } },
-          pets: { select: { isAlive: true } },
-        },
-      });
-
-      if (cardPlayer) {
-        await attemptCardDrawForYear(
-          {
-            id: cardPlayer.id,
-            age: cardPlayer.age,
-            location: cardPlayer.location,
-            cardsReceivedThisYear: cardPlayer.cardsReceivedThisYear,
-            gameSessionId: cardPlayer.gameSessionId,
-            vehicleOwnerships: cardPlayer.vehicleOwnerships,
-            housingOwnerships: cardPlayer.housingOwnerships,
-            children: cardPlayer.children,
-            pets: cardPlayer.pets,
-          },
-          prisma,
-          io,
-          gameSessionId,
-          currentYear,
-        ).catch((err) => console.error('[actions/card-draw]', err));
-      }
-
       res.json({
         success: true,
         ...(triedForChild ? { expectedBabies } : {}),
@@ -1661,6 +1642,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         traitGains,
         totalCost,
         totalTimeBlocks,
+        incomeEarned,
         newMoney: updatedPlayer?.money,
         ...(schedulesDivorce && !divorce.reason ? { divorceScheduled: divorce } : {}),
         ...(educationChange && !educationChange.error ? { educationProgramName: educationChange.programName } : {}),

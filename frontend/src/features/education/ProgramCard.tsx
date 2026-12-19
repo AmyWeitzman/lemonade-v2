@@ -13,7 +13,7 @@ import BookmarkToggle from '../../features/bookmarks/BookmarkToggle';
 import type { EducationProgram } from './types';
 import { stressOutlineSx, EDU_TYPE_COLORS, EDU_FIELD_OUTLINE, EDU_TRACK_OUTLINE } from '../../lib/colorMaps';
 import {
-  statChipSx, skillGainSummary, gainStringToCamelKey,
+  statChipSx, skillGainSummary, gainStringToCamelKey, formatKey,
   StatRow, StatChip, IconBadge, IconBadgeGrid,
 } from '../../components/cards/cardComponents';
 
@@ -29,7 +29,7 @@ function typeLabel(type: string): string {
 }
 
 function fmtMoney(n: number): string {
-  return '$' + n.toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 0 });
 }
 
 /** Time blocks needed per year based on program type and studiousness level (0-100) */
@@ -182,7 +182,7 @@ export default function ProgramCard({
             </Typography>
             <IconBadgeGrid>
               {allGains.map((g) => (
-                <IconBadge key={g} skillKey={gainStringToCamelKey(g)} tooltip={gainStringToCamelKey(g).replace(/([A-Z])/g, ' $1').replace(/^./, (s) => s.toUpperCase())} />
+                 <IconBadge key={g} skillKey={gainStringToCamelKey(g)} tooltip={formatKey(gainStringToCamelKey(g))} />
               ))}
             </IconBadgeGrid>
           </Box>

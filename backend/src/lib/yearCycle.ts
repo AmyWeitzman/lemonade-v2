@@ -6,7 +6,10 @@ import type {
   SocketData,
 } from '../socket/events';
 import { prisma } from './prisma';
+import { moneyText } from './moneyText';
 import { Prisma } from '@prisma/client';
+import { YEAR_OPENING_PENDING } from './yearOpening';
+import { finishPendingYearOpening } from './openingCards';
 import {
   generateInflationRates,
   applyInflation,
@@ -25,7 +28,7 @@ import {
   type MarriageCompatibilityRecord,
 } from './relationships';
 import { calculatePetLemons } from './pets';
-import { checkYearEndPitcher, recalculatePitcherGoal } from './pitcher';
+import { settleYearEndPitcher, recalculatePitcherGoal } from './pitcher';
 import { calculatePTOAccrual } from './pto';
 import { calculateInternshipJobPayReduction } from './internship';
 import {
@@ -301,6 +304,7 @@ export async function startNewYear(sessionId: string, io: IO): Promise<void> {
 }
 
 async function advanceYear(sessionId: string, io: IO): Promise<void> {
+  const openingStartedAt = new Date();
   // 1. Fetch session
   const session = await prisma.gameSession.findUnique({ where: { id: sessionId } });
   if (!session) throw new Error(`Session ${sessionId} not found`);
@@ -333,7 +337,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
       await sendNotification(player.id, {
         type: 'warning', category: 'family', title: 'Divorce finalized', persistent: true,
         actionRequired: divorce.vehicleReview || impact.afterCareBlocks > 0,
-        message: `Your spouse is no longer part of your household. After the settlement: $${settlement.playerMoney.toLocaleString()} cash, $${settlement.playerRetirementSavings.toLocaleString()} retirement savings, and $${settlement.playerLoanBalance.toLocaleString()} debt. ` +
+        message: `Your spouse is no longer part of your household. After the settlement: $${moneyText(settlement.playerMoney)} cash, $${moneyText(settlement.playerRetirementSavings)} retirement savings, and $${moneyText(settlement.playerLoanBalance)} debt. ` +
           `With your current plan, childcare costs $${impact.annualChildcareAtCurrentPlan.toLocaleString()} and uses ${impact.afterCareBlocks} blocks (previously ${impact.beforeCareBlocks} for the same child ages). ` +
           (impact.annualChildcareToKeepCareTime === null ? '' : `The cheapest plan that restores that care time costs $${impact.annualChildcareToKeepCareTime.toLocaleString()} per year. `) +
           `Review your childcare and housing${divorce.vehicleReview ? ', and arrange transportation that fits your family' : ''}.`,
@@ -509,7 +513,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
     // e4. Parents' move-out deadline reminder (parent-contribution roll).
     // parentMaxAge: null = parents can never house you, -1 = no limit, N = out by N.
     const parentMaxAge = (player.parentContributions as ParentContributions | null)?.maxParentAge;
-    if (typeof parentMaxAge === 'number' && parentMaxAge > 0) {
+    if (activeHousingRecord?.housing.type === 'parent' && typeof parentMaxAge === 'number' && parentMaxAge > 0) {
       if (newAge === parentMaxAge - 2 || newAge === parentMaxAge) {
         await sendNotification(
           player.id,
@@ -763,6 +767,14 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
           },
           io,
         );
+      }
+
+      if (endReason === 'fired_performance' && employment.isActive) {
+        await sendNotification(player.id, { type: 'error', category: 'job', title: 'Job lost',
+          message: `You lost your job as ${job.title} after missing the performance requirements.` }, io);
+      } else if (isActive && currentSalary > employment.currentSalary) {
+        await sendNotification(player.id, { type: 'success', category: 'job', title: 'You got a raise!',
+          message: `Your base salary as ${job.title} increased to $${Math.round(currentSalary).toLocaleString()}.` }, io);
       }
 
       employmentUpdates.push({
@@ -1093,18 +1105,6 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
       }
     }
 
-    // k. Send birthday notification
-    await sendNotification(
-      player.id,
-      {
-        type: 'success',
-        category: 'year',
-        title: `Happy Birthday!`,
-        message: `You are now ${newAge} years old!`,
-      },
-      io,
-    );
-
     // Persist all player updates
     await prisma.$transaction(async (tx) => {
       // Update player
@@ -1238,7 +1238,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
           type: 'success',
           category: 'year',
           title: 'Pension Payment Received',
-          message: `You received $${pensionIncome.toLocaleString()} in pension income this year.`,
+          message: `You received $${moneyText(pensionIncome)} in pension income this year.`,
         },
         io,
       );
@@ -1252,7 +1252,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
           type: 'success',
           category: 'year',
           title: "Spouse's Pension Payment Received",
-          message: `Your spouse received $${spousePensionIncome.toLocaleString()} in pension income this year.`,
+          message: `Your spouse received $${moneyText(spousePensionIncome)} in pension income this year.`,
         },
         io,
       );
@@ -1266,7 +1266,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
           type: 'info',
           category: 'job',
           title: 'Internship Pay Reduction Applied',
-          message: `Your job pay was reduced by $${internshipPayDeduction.toLocaleString()} (25%) this year due to your internship.`,
+          message: `Your job pay was reduced by $${moneyText(internshipPayDeduction)} (25%) this year due to your internship.`,
         },
         io,
       );
@@ -1289,62 +1289,32 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
   // 7. Check adoption availability
   await checkAdoptionAvailability(sessionId, io);
 
-  // 8. Increment session.currentYear + update inflation/tax
-  await prisma.gameSession.update({
-    where: { id: sessionId },
-    data: {
-      currentYear: nextYear,
-      inflationRates: updatedInflationRates as any,
-      taxBrackets: taxBrackets as any,
-    },
-  });
-
-  // 8b. Check pitcher year-end — apply grace year or end game if goal missed
-  const pitcherResult = await checkYearEndPitcher(sessionId);
-  if (pitcherResult === 'ended') {
-    // Game ended due to pitcher failure — stop processing
-    return;
-  }
-
-  // 9. Recalculate pitcher yearly goal based on new player ages
-  const updatedPlayers = await prisma.player.findMany({
-    where: { gameSessionId: sessionId, isAlive: true },
-    select: { id: true, age: true, health: true, maxHealth: true, stress: true, isAlive: true, isRetired: true, yearComplete: true, totalLemonsEarned: true, money: true },
-  });
-
-  const newGoal = updatedPlayers.reduce((sum: number, p: { age: number }) => sum + lemonsForAge(p.age), 0);
-  await prisma.gameSession.update({
-    where: { id: sessionId },
-    data: { pitcherYearlyGoal: newGoal },
-  });
-
-  // 10. Broadcast yearStarted event
-  const playerAges: Record<string, number> = {};
-  for (const p of updatedPlayers) {
-    playerAges[p.id] = p.age;
-  }
-
-  io.to(`game:${sessionId}`).emit('yearStarted', {
-    year: nextYear,
-    gameSessionId: sessionId,
-    playerAges,
-  });
-
-  // 11. Broadcast playerStateChanged for each player
-  for (const p of updatedPlayers) {
-    io.to(`game:${sessionId}`).emit('playerStateChanged', {
-      playerId: p.id,
-      changes: {
-        age: p.age,
-        health: p.health,
-        maxHealth: p.maxHealth,
-        stress: p.stress,
-        isAlive: p.isAlive,
-        isRetired: p.isRetired,
-        yearComplete: p.yearComplete,
-        totalLemonsEarned: p.totalLemonsEarned,
-        money: p.money,
-      },
+  // Publish the year and its pending walkthroughs together. The deal can then
+  // be retried independently without repeating aging, inflation, or settlement.
+  const pitcher = await prisma.$transaction(async (tx) => {
+    await tx.gameSession.update({
+      where: { id: sessionId },
+      data: { currentYear: nextYear, inflationRates: updatedInflationRates as any, taxBrackets: taxBrackets as any },
     });
+    const result = await settleYearEndPitcher(tx, sessionId);
+    if (result.outcome === 'ended') return result;
+
+    const living = await tx.player.findMany({ where: { gameSessionId: sessionId, isAlive: true }, select: { id: true, age: true } });
+    await tx.gameSession.update({
+      where: { id: sessionId }, data: { pitcherYearlyGoal: living.reduce((sum, p) => sum + lemonsForAge(p.age), 0) },
+    });
+    if (living.length) await tx.notification.createMany({ data: living.map(({ id }) => ({
+      playerId: id, category: YEAR_OPENING_PENDING, type: 'info', title: 'Birthday walkthrough',
+      message: String(nextYear), actionUrl: openingStartedAt.toISOString(), dismissedAt: new Date(), dismissible: false,
+    })) });
+    return result;
+  });
+  pitcher.broadcast?.();
+  if (pitcher.outcome === 'ended') return;
+  try {
+    await finishPendingYearOpening(io, sessionId, nextYear);
+  } catch (err) {
+    // The walkthrough status request will resume the pending deal.
+    console.error('[year-opening] Initial deal failed; the year is still pending', err);
   }
 }

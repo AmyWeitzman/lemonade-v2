@@ -30,15 +30,18 @@ export async function getActionTimeBudget(player: BudgetPlayer & { gameSessionId
     _sum: { activityBlocks: true, schoolBreakBlocks: true, ptoBlocks: true, unpaidBlocks: true },
   });
   const deedEvents = await db.cardEvent.findMany({
-    where: { year, player: { gameSessionId: player.gameSessionId }, card: { isGoodDeedOpportunity: true } },
-    select: { goodDeedResponses: true },
+    where: { year, player: { gameSessionId: player.gameSessionId },
+      OR: [{ playerId: player.id }, { card: { isGoodDeedOpportunity: true } }] },
+    select: { playerId: true, effectsApplied: true, goodDeedResponses: true },
   });
   const deedBlocks = deedEvents.reduce((sum, event) => sum + readGoodDeedResponses(event.goodDeedResponses)
     .reduce((blocks, response) => blocks + (response.playerId === player.id ? response.timeBlocks ?? 0 : 0), 0), 0);
   const active = player.employments.filter((e) => e.isActive);
   const paidUsed = _sum.ptoBlocks ?? 0;
   const unpaidUsed = _sum.unpaidBlocks ?? 0;
-  const usedActivity = (_sum.activityBlocks ?? 0) + deedBlocks;
+  const openingBlocksLost = deedEvents.reduce((sum, event) => sum + (event.playerId === player.id
+    ? (event.effectsApplied as { timeBlocksLost?: number })?.timeBlocksLost ?? 0 : 0), 0);
+  const usedActivity = (_sum.activityBlocks ?? 0) + deedBlocks + openingBlocksLost;
   const usedBreak = _sum.schoolBreakBlocks ?? 0;
   const base = calculateTimeBlocks({
     ...player,

@@ -25,7 +25,7 @@ import {
 
 function fmtSalary(n: number): string {
   if (n === 0) return 'Variable';
-  return '$' + n.toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 function formatRaise(schedule: Record<string, unknown>): string {
@@ -65,8 +65,8 @@ function benefitSummary(benefits: Record<string, unknown>): string[] {
     const t = benefits.travelTickets as { count: number; discountPct: number };
     lines.push(`✈️ ${t.discountPct}% off ${t.count} travel tickets`);
   }
-  if (typeof benefits.baseTips === 'number' && benefits.baseTips > 0) lines.push(`💵 Extra $${benefits.baseTips.toLocaleString()} in tips`);
-  if (typeof benefits.incomePerTimeBlock === 'number' && benefits.incomePerTimeBlock > 0) lines.push(`💰 Extra $${benefits.incomePerTimeBlock.toLocaleString()} per time block`);
+  if (typeof benefits.baseTips === 'number' && benefits.baseTips > 0) lines.push(`💵 Extra ${fmtSalary(benefits.baseTips)} in tips`);
+  if (typeof benefits.incomePerTimeBlock === 'number' && benefits.incomePerTimeBlock > 0) lines.push(`💰 Extra ${fmtSalary(benefits.incomePerTimeBlock)} per time block`);
   if (benefits.canBeSecondJob) lines.push('➕ Can be a second job');
   if (benefits.eveningShift) lines.push('🌙 Evening shift');
   if (benefits.rollsOverYrToYr) lines.push('🔄 PTO rolls over year to year');
@@ -144,7 +144,7 @@ function CareerAdvancement({ salaryTiers, resolvedDegrees, hasDegreeRequirement 
         <Stack spacing={0.25} sx={{ mt: 0.5 }}>
           {displayLines.map((line, i) => (
             <Typography key={i} sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
-              {line.label}: ${line.salary.toLocaleString()}/yr
+              {line.label}: {fmtSalary(line.salary)}/yr
             </Typography>
           ))}
         </Stack>

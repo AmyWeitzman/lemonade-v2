@@ -13,15 +13,15 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import BlockIcon from '@mui/icons-material/Block';
-import HomeIcon from '@mui/icons-material/Home';
 import CompareArrowsIcon from '@mui/icons-material/CompareArrows';
 import BuildIcon from '@mui/icons-material/Build';
 import type { HousingItem } from './types';
+import GameEmoji from '../../components/GameEmoji';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function fmt(n: number): string {
-  return '$' + n.toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 0 });
 }
 
 function typeLabel(type: string): string {
@@ -29,7 +29,7 @@ function typeLabel(type: string): string {
     parent: '👨‍👩‍👧 Parents',
     dorm: '🏫 Dorm',
     apartment: '🏢 Apartment',
-    house: '🏡 House',
+    house: '🏠 House',
   };
   return labels[type] ?? type;
 }
@@ -117,7 +117,7 @@ export default function HousingCard({
       >
         {housing.isCurrentHome && (
           <Chip
-            label="🏠 Current"
+            label={<><GameEmoji emoji="🏠" /> Current</>}
             size="small"
             color="success"
             sx={{ fontSize: '0.65rem', height: 20 }}
@@ -153,7 +153,7 @@ export default function HousingCard({
           >
             <Box sx={{ mt: 0.25, flexShrink: 0 }}>
               {housing.isCurrentHome ? (
-                <HomeIcon sx={{ fontSize: 18, color: 'success.main' }} />
+                <GameEmoji emoji="🏠" />
               ) : housing.eligible ? (
                 <CheckCircleIcon sx={{ fontSize: 18, color: 'success.main' }} />
               ) : (
@@ -419,7 +419,7 @@ export default function HousingCard({
               color={housing.eligible ? 'primary' : 'inherit'}
               disabled={!housing.eligible || selecting}
               onClick={() => onSelect(housing)}
-              startIcon={<HomeIcon sx={{ fontSize: '0.9rem !important' }} />}
+              startIcon={<GameEmoji emoji="🏠" />}
               sx={{ fontSize: '0.7rem' }}
             >
               {housing.isRental ? 'Rent' : 'Buy'}

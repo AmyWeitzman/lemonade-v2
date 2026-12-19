@@ -8,9 +8,7 @@ import {
 } from '@mui/material';
 import type { VehicleItem, OwnedVehicleEntry } from './types';
 
-function fmt(n: number): string {
-  return '$' + Math.round(n).toLocaleString();
-}
+import { formatMoney as fmt } from '../../lib/money';
 
 interface Props {
   open: boolean;

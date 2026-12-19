@@ -32,6 +32,7 @@ import ProgramFilters from '../features/education/ProgramFilters';
 import AcademicProgressPanel from '../features/education/AcademicProgressPanel';
 import type { EducationProgram, ActiveEducation } from '../features/education/types';
 import api from '../lib/api';
+import { formatMoney } from '../lib/money';
 import { useSetupMode } from '../contexts/SetupModeContext';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -341,7 +342,7 @@ export default function EducationPage() {
     onSuccess: (data) => {
       if (data.awarded) {
         setToast({
-          message: `🏆 Scholarship awarded: ${data.amount.toLocaleString()}!`,
+          message: `🏆 Scholarship awarded: ${formatMoney(data.amount)}!`,
           severity: 'success',
         });
       } else {
@@ -525,7 +526,7 @@ export default function EducationPage() {
       {/* Parent contribution reminder — only in normal gameplay */}
       {!isSetupMode && playerData?.player?.collegeFund !== undefined && playerData.player.collegeFund > 0 && (
         <Alert severity="info" sx={{ mb: 2, bgcolor: 'rgba(255,255,255,0.6)' }}>
-          💰 You have <strong>${playerData.player.collegeFund.toLocaleString()}</strong> remaining in your college fund from parent contributions.
+          💰 You have <strong>{formatMoney(playerData.player.collegeFund)}</strong> remaining in your college fund from parent contributions.
         </Alert>
       )}
 

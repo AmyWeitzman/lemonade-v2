@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { getRequiredActions } from '../actionRequirements';
+import { discretionaryActivityBlocks, getRequiredActions } from '../actionRequirements';
+import { calculateGroceries } from '../expenses';
 import { canStartWithParents } from '../housingRules';
 import { calculateTimeBlocks, type PlayerTimeBlockInput } from '../timeBlocks';
 
@@ -19,6 +20,23 @@ describe('starting housing', () => {
     expect(canStartWithParents(0, 23, 22)).toBe(false);
     expect(canStartWithParents(1, 19, -1)).toBe(false);
   });
+});
+
+it('reserves time in the move-out year, including when evaluating optional deeds', () => {
+  const input = { currentYear: 4, age: 22, parentMaxAge: 22, activeHousingType: 'parent', couchSurfYearsUsed: 0, hasVehicle: true };
+  expect(getRequiredActions({ ...input, age: 21 })).toEqual([]);
+  const required = getRequiredActions(input);
+  expect(required).toEqual([expect.objectContaining({ actionName: 'Get Housing', blocks: 2 })]);
+  expect(discretionaryActivityBlocks({ activityBlocks: 2, schoolBreakBlocks: 0 }, required)).toBe(0);
+  expect(discretionaryActivityBlocks({ activityBlocks: 2, schoolBreakBlocks: 1 }, required)).toBe(1);
+});
+
+it('waives grocery costs only while living with parents', () => {
+  const player = { maritalStatus: 'single', children: [], housingOwnerships: [
+    { housing: { type: 'parent' }, isRental: false, improvements: [] },
+  ] };
+  expect(calculateGroceries(player, 1.2, 0.1)).toBe(0);
+  expect(calculateGroceries({ ...player, housingOwnerships: [] }, 1.2, 0.1)).toBe(3240);
 });
 
 it('uses one activity block for Moving while couch-surfing without growing the annual budget', () => {

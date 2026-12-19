@@ -18,6 +18,7 @@ import { useSelector } from 'react-redux';
 import { useQuery } from '@tanstack/react-query';
 import type { RootState } from '../store';
 import api from '../lib/api';
+import GameEmoji from '../components/GameEmoji';
 import {
   TRAIT_LABELS,
   TRAIT_ICONS,
@@ -110,7 +111,7 @@ interface OwnedVehicleEntry {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function fmt(n: number): string {
-  return '$' + Math.round(n).toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 function healthColor(v: number): string {
@@ -445,7 +446,7 @@ function LifeCard({
         {/* Housing */}
         <Box>
           <Typography variant="caption" fontWeight={700} color="text.secondary" sx={{ textTransform: 'uppercase', letterSpacing: 0.5, display: 'block', mb: 0.75 }}>
-            🏠 Housing
+            <GameEmoji emoji="🏠" /> Housing
           </Typography>
           {currentHome ? (
             <Box>

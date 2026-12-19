@@ -22,6 +22,7 @@ router.get('/:playerId', authorize, async (req: Request, res: Response): Promise
     const notifications = await prisma.notification.findMany({
       where: {
         playerId,
+        player: { userId: req.user!.userId },
         dismissedAt: null,
       },
       orderBy: { createdAt: 'desc' },
@@ -40,7 +41,7 @@ router.post('/:id/dismiss', authorize, async (req: Request, res: Response): Prom
   const { id } = req.params;
 
   try {
-    const notification = await prisma.notification.findUnique({ where: { id } });
+    const notification = await prisma.notification.findFirst({ where: { id, player: { userId: req.user!.userId } } });
 
     if (!notification) {
       res.status(404).json({ error: 'Notification not found' });

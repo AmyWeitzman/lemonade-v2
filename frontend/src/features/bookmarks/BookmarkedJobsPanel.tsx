@@ -11,7 +11,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { RootState } from '../../store';
 import type { JobItem } from '../jobs/types';
 import api from '../../lib/api';
-import { IconBadge, IconBadgeGrid } from '../../components/cards/cardComponents';
+import { IconBadge, IconBadgeGrid, formatKey } from '../../components/cards/cardComponents';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -42,7 +42,7 @@ function BookmarkedJobRow({ job, currentTraits: _currentTraits, currentSkills: _
       {hasReqs && (
         <IconBadgeGrid>
           {Object.keys(reqSkills).map((skill) => (
-            <IconBadge key={skill} skillKey={skill} tooltip={skill.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase()).trim()} />
+            <IconBadge key={skill} skillKey={skill} tooltip={formatKey(skill)} />
           ))}
           {reqCerts.map((cert) => (
             <IconBadge key={cert} skillKey="__cert__" tooltip={cert === 'CPR' ? 'CPR Certification' : cert} />

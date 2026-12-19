@@ -56,6 +56,7 @@ const authSlice = createSlice({
         playerName: string;
         token: string;
         isInitialized?: boolean;
+        isAlive?: boolean;
         hasRolledProfile?: boolean;
       }>,
     ) {
@@ -64,7 +65,11 @@ const authSlice = createSlice({
       state.playerName = action.payload.playerName;
       state.token = action.payload.token;
       state.isInGame = true;
-      state.isAlive = true;
+      state.isAlive = action.payload.isAlive ?? true;
+      state.health = 100;
+      state.stress = 0;
+      state.money = 0;
+      state.lemons = 0;
       state.isInitialized = action.payload.isInitialized ?? false;
       state.hasRolledProfile = action.payload.hasRolledProfile ?? false;
       localStorage.setItem('token', action.payload.token);

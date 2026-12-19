@@ -45,6 +45,7 @@ export interface ActionItem {
   eligibilityReasons: string[];
   calculatedCost: number;
   calculatedLemons: number;
+  pay?: { flat: number; perBlock: number };
 }
 
 export interface TimeBlockBreakdown {
@@ -79,6 +80,7 @@ export interface CheckoutResult {
     spouseIncomeRemoved: number;
   };
   totalLemonsEarned: number;
+  incomeEarned?: number;
   healthDelta: number;
   stressDelta: number;
   skillGains: Record<string, number>;

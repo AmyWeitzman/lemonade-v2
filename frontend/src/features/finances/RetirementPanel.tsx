@@ -22,9 +22,7 @@ import type { RetirementTransaction } from './types';
 const HARVEST_AMBER = '#FFC107';
 const HARVEST_GREEN = '#4CAF50';
 
-function fmt(n: number): string {
-  return '$' + Math.round(n).toLocaleString();
-}
+import { formatMoney as fmt } from '../../lib/money';
 
 interface Props {
   retirementSavings: number;

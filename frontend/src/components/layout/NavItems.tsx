@@ -1,13 +1,13 @@
 /**
  * NavItems — shared route and navigation item definitions.
  */
-import HomeIcon from '@mui/icons-material/Home';
 import CalendarMonthIcon from '@mui/icons-material/CalendarMonth';
 import AccountBalanceIcon from '@mui/icons-material/AccountBalance';
 import WorkIcon from '@mui/icons-material/Work';
 import SchoolIcon from '@mui/icons-material/School';
 import DirectionsCarIcon from '@mui/icons-material/DirectionsCar';
 import HouseIcon from '@mui/icons-material/House';
+import YardIcon from '@mui/icons-material/Yard';
 import LocalDrinkIcon from '@mui/icons-material/LocalDrink';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
 import PersonIcon from '@mui/icons-material/Person';
@@ -28,7 +28,7 @@ export interface SecondaryNavItem {
 
 /** Primary page routes shown in main navigation */
 export const PRIMARY_NAV_ITEMS: NavItem[] = [
-  { label: 'Tending the Garden', subtext: 'Profile', path: '/', Icon: HomeIcon },
+  { label: 'Tending the Garden', subtext: 'Profile', path: '/', Icon: YardIcon },
   { label: 'Squeeze the Day', subtext: 'Actions', path: '/actions', Icon: CalendarMonthIcon },
   { label: 'Harvest', subtext: 'Finances', path: '/finances', Icon: AccountBalanceIcon },
   { label: 'Seeds to Trees', subtext: 'Jobs', path: '/jobs', Icon: WorkIcon },

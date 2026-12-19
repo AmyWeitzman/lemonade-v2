@@ -116,11 +116,24 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
         id: { notIn: hiddenIds.length ? hiddenIds : ['__none__'] },
       },
       include: {
-        players: { select: { id: true, name: true, userId: true, isInitialized: true }, where: { leftAt: null } },
+        players: { select: { id: true, name: true, userId: true, isInitialized: true, isAlive: true }, where: { leftAt: null } },
       },
       orderBy: { createdAt: 'desc' },
     });
-    res.json({ sessions });
+    const characters = await prisma.player.findMany({
+      where: { userId, leftAt: null, gameSessionId: { in: sessions.map(({ id }) => id) } },
+      select: {
+        gameSessionId: true, age: true,
+        employments: { where: { isActive: true }, select: { job: { select: { title: true } } } },
+        educations: { where: { isActive: true, graduated: false }, select: { program: { select: { name: true } } } },
+      },
+    });
+    const characterByGame = new Map(characters.map(({ gameSessionId, age, employments, educations }) => [gameSessionId, {
+      age,
+      jobTitles: [...new Set(employments.map(({ job }) => job.title))],
+      majors: [...new Set(educations.map(({ program }) => program.name))],
+    }]));
+    res.json({ sessions: sessions.map((session) => ({ ...session, myCharacter: characterByGame.get(session.id) ?? null })) });
   } catch (err) {
     console.error('[sessions/list]', err);
     res.status(500).json({ error: 'Internal server error' });

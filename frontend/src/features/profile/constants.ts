@@ -14,7 +14,7 @@ export const TRAIT_LABELS: Record<string, string> = {
   caution: 'Caution',
   sociability: 'Sociability',
   stressTolerance: 'Stress Tolerance',
-  goodWithKids: 'Good With Kids',
+  goodWithKids: 'Good with Kids',
   physicalAbility: 'Physical Ability',
   communication: 'Communication',
 };
@@ -31,7 +31,7 @@ export const TRAIT_ADJECTIVES: Record<string, string> = {
   caution: 'cautious',
   sociability: 'sociable',
   stressTolerance: 'stress-tolerant',
-  goodWithKids: 'good with kids',
+  goodWithKids: 'Good with Kids',
   physicalAbility: 'physically able',
   communication: 'a good communicator',
 };

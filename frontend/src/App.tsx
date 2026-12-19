@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useMatch } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import type { RootState } from './store';
 import AppShell from './components/layout/AppShell';
@@ -22,6 +22,8 @@ export default function App() {
   const isInGame = useSelector((state: RootState) => state.auth.isInGame);
   const isAlive = useSelector((state: RootState) => state.auth.isAlive);
   const isInitialized = useSelector((state: RootState) => state.auth.isInitialized);
+  const gameSessionId = useSelector((state: RootState) => state.auth.gameSessionId);
+  const lobby = useMatch('/lobby');
 
   // Not logged in → login page
   if (!token) {
@@ -33,7 +35,7 @@ export default function App() {
   }
 
   // Logged in but not in a game → lobby
-  if (!isInGame) {
+  if (!isInGame || lobby) {
     return (
       <Routes>
         <Route path="*" element={<LobbyPage />} />
@@ -48,7 +50,7 @@ export default function App() {
         <Route
           path="/setup/*"
           element={
-            <SetupShell>
+            <SetupShell key={gameSessionId}>
               <Routes>
                 <Route path="profile" element={<ProfileSetupPage />} />
                 <Route path="review" element={<ProfileReviewPage />} />
@@ -64,7 +66,7 @@ export default function App() {
 
   // In a game → full app shell
   return (
-    <AppShell>
+    <AppShell key={gameSessionId}>
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/actions" element={<ActionsPage />} />

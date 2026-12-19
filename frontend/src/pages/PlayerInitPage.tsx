@@ -52,7 +52,7 @@ const TRAIT_LABELS: Record<string, string> = {
   bravery: 'Bravery', perseverance: 'Perseverance', charisma: 'Charisma',
   compassion: 'Compassion', creativity: 'Creativity', organization: 'Organization',
   patience: 'Patience', caution: 'Caution', sociability: 'Sociability',
-  stressTolerance: 'Stress Tolerance', goodWithKids: 'Good With Kids',
+  stressTolerance: 'Stress Tolerance', goodWithKids: 'Good with Kids',
   physicalAbility: 'Physical Ability', communication: 'Communication',
 };
 
@@ -76,7 +76,7 @@ function barColor(v: number) {
 }
 
 function fmt(n: number) {
-  return '$' + n.toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 // ─── StatBar ──────────────────────────────────────────────────────────────────

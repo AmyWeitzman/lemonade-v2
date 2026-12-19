@@ -10,9 +10,16 @@ import {
 } from '../lib/timeBlocks';
 import { getHouseholdVehicles, getRequiredActions } from '../lib/actionRequirements';
 import { getActionTimeBudget } from '../lib/actionTimeBudget';
+import { actionTimeBucket, actionTimeSelect, currentTimeItems, recordedTimeByYear, summarizeTime, type TimeAllocation } from '../lib/timeAllocations';
 import type { ParentContributions } from '../lib/playerInit';
 
 const router = Router();
+const budgetRelations = {
+  employments: { where: { isActive: true }, include: { job: true } },
+  educations: true, children: true, pets: true,
+  housingOwnerships: { where: { endAge: null }, include: { housing: true } },
+  vehicleOwnerships: { where: { endAge: null }, include: { vehicle: true } },
+} as const;
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -54,14 +61,7 @@ router.get('/:id/time-blocks', authorize, async (req: Request, res: Response): P
   try {
     const player = await prisma.player.findUnique({
       where: { id },
-      include: {
-        employments: { where: { isActive: true }, include: { job: true } },
-        educations: true,
-        children: true,
-        pets: true,
-        housingOwnerships: { where: { endAge: null }, include: { housing: true } },
-        vehicleOwnerships: { where: { endAge: null }, include: { vehicle: true } },
-      },
+      include: budgetRelations,
     });
 
     if (!player) {
@@ -146,6 +146,18 @@ router.get('/:id/time-blocks', authorize, async (req: Request, res: Response): P
     });
     const reservedBlocks = requiredActions.reduce((s, r) => s + r.blocks, 0);
     const actionTime = await getActionTimeBudget(player, session?.currentYear ?? 0);
+    const year = session?.currentYear ?? 0;
+    const [saved, actions] = await Promise.all([
+      player.yearComplete ? prisma.yearlyTimeAllocation.findUnique({ where: { playerId_year: { playerId: id, year } } }) : null,
+      prisma.action.findMany({ select: { id: true, ...actionTimeSelect } }),
+    ]);
+    const householdSize = 1 + Number(player.maritalStatus === 'married') + player.children.filter(({ age }) => age < 18).length;
+    const savedItems = saved?.items as TimeAllocation[] | undefined;
+    const tagsByName = new Map(actions.map(({ name, category }) => [name, category]));
+    const allocations = savedItems ? savedItems.map((item) => {
+      const tags = tagsByName.get(item.label);
+      return item.actionTags || !Array.isArray(tags) ? item : { ...item, actionTags: tags.filter((tag): tag is string => typeof tag === 'string') };
+    }) : await currentTimeItems(prisma, player, year, actionTime);
 
     res.json({
       breakdown: actionTime.breakdown,
@@ -155,9 +167,43 @@ router.get('/:id/time-blocks', authorize, async (req: Request, res: Response): P
       requiredActions,
       reservedBlocks,
       actionTime,
+      allocations,
+      cartBuckets: Object.fromEntries(actions.map((action) => [action.id, actionTimeBucket(action, householdSize)])),
     });
   } catch (err) {
     console.error('[timeblocks/get]', err);
+    res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+router.get('/:id/time-block-history', authorize, async (req: Request, res: Response): Promise<void> => {
+  const { id } = req.params;
+  try {
+    const player = await prisma.player.findFirst({
+      where: { id, userId: req.user!.userId },
+      include: { ...budgetRelations, gameSession: { select: { currentYear: true } } },
+    });
+    if (!player) { res.status(404).json({ error: 'Player not found' }); return; }
+
+    const { currentYear } = player.gameSession;
+    const [snapshots, recorded, time] = await Promise.all([
+      prisma.yearlyTimeAllocation.findMany({ where: { playerId: id, year: { lte: currentYear } } }),
+      recordedTimeByYear(prisma, id, player.gameSessionId),
+      getActionTimeBudget(player, currentYear),
+    ]);
+    const saved = new Map(snapshots.map(({ year, items }) => [year, items as TimeAllocation[]]));
+    const current = saved.get(currentYear) ?? await currentTimeItems(prisma, player, currentYear, time);
+    const history = Array.from({ length: currentYear + 1 }, (_, year) => {
+      const exact = year === currentYear ? current : saved.get(year);
+      const items = exact ?? [
+        { category: 'sleep' as const, subgroup: 'Sleep', label: 'Sleep', blocks: time.breakdown.sleep },
+        ...(recorded.get(year) ?? []),
+      ];
+      return { year, partial: !exact, ...summarizeTime(items, time.breakdown.total, !exact) };
+    });
+    res.json({ history });
+  } catch (err) {
+    console.error('[timeblocks/history]', err);
     res.status(500).json({ error: 'Internal server error' });
   }
 });

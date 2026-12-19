@@ -18,7 +18,7 @@ const TRAIT_LABELS: Record<string, string> = {
   bravery: 'Bravery', perseverance: 'Perseverance', charisma: 'Charisma',
   compassion: 'Compassion', creativity: 'Creativity', organization: 'Organization',
   patience: 'Patience', caution: 'Caution', sociability: 'Sociability',
-  stressTolerance: 'Stress Tolerance', goodWithKids: 'Good With Kids',
+  stressTolerance: 'Stress Tolerance', goodWithKids: 'Good with Kids',
   physicalAbility: 'Physical Ability', communication: 'Communication',
 };
 
@@ -81,15 +81,15 @@ export default function CheckoutResultModal({ open, result, onClose }: Props) {
           <Stack spacing={1} sx={{ my: 2 }}>
             <Typography fontWeight={700}>Divorce scheduled for next year</Typography>
             <Typography variant="body2">
-              Compatibility {result.divorceScheduled.score}: paid ${result.divorceScheduled.cost.toLocaleString()} and spent {result.divorceScheduled.blocks} time block(s).
+              Compatibility {result.divorceScheduled.score}: paid ${Math.round(result.divorceScheduled.cost).toLocaleString()} and spent {result.divorceScheduled.blocks} time block(s).
               Your spouse stays in your household through this year’s expenses.
             </Typography>
             <Typography variant="body2">
-              Next year your spouse’s income will no longer count. With your current childcare plan, projected care time changes from {result.divorceScheduled.beforeCareBlocks} to {result.divorceScheduled.afterCareBlocks} blocks, at ${result.divorceScheduled.annualChildcareAtCurrentPlan.toLocaleString()} per year. Review your childcare, housing, and transportation before the year ends.
+              Next year your spouse’s income will no longer count. With your current childcare plan, projected care time changes from {result.divorceScheduled.beforeCareBlocks} to {result.divorceScheduled.afterCareBlocks} blocks, at ${Math.round(result.divorceScheduled.annualChildcareAtCurrentPlan).toLocaleString()} per year. Review your childcare, housing, and transportation before the year ends.
             </Typography>
             {result.divorceScheduled.annualChildcareToKeepCareTime !== null && (
               <Typography variant="body2">
-                The cheapest plan that keeps care time at or below its previous level costs ${result.divorceScheduled.annualChildcareToKeepCareTime.toLocaleString()} per year.
+                The cheapest plan that keeps care time at or below its previous level costs ${Math.round(result.divorceScheduled.annualChildcareToKeepCareTime).toLocaleString()} per year.
               </Typography>
             )}
           </Stack>
@@ -114,6 +114,10 @@ export default function CheckoutResultModal({ open, result, onClose }: Props) {
             </Typography>
           </Box>
         )}
+
+        {(result.incomeEarned ?? 0) > 0 && <Typography color="success.main" sx={{ mb: 1.5 }}>
+          You earned {result.incomeEarned!.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })}.
+        </Typography>}
 
         {/* Health & Stress */}
         <Stack spacing={1} sx={{ mb: 1.5 }}>
