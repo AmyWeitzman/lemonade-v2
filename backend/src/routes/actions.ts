@@ -37,6 +37,13 @@ import {
   type ActingProgress,
 } from '../lib/careerProgress';
 import {
+  addPool,
+  addSolarPanels,
+  addRemodel,
+  hasImprovement,
+  type HomeImprovement,
+} from '../lib/homeImprovements';
+import {
   checkActionEligibility,
   calculateActionCost,
   actionPay,
@@ -150,7 +157,7 @@ function buildEligibilityPlayer(player: FullPlayer, currentYear?: number): Playe
     housingOwnerships: p.housingOwnerships.map((h) => ({
       endAge: h.endAge,
       housingName: h.housing.name,
-      improvements: h.improvements,
+      improvements: h.improvements as HomeImprovement[],
     })),
     employments: p.employments.map((e) => ({
       isActive: e.isActive,
@@ -1420,6 +1427,10 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       let newWritingProgress: WritingProgress | null = player.writingProgress as WritingProgress | null;
       let newMusicProgress: MusicProgress | null = player.musicProgress as MusicProgress | null;
       let newActingProgress: ActingProgress | null = player.actingProgress as ActingProgress | null;
+      
+      // Home improvements tracking
+      const activeHousing = player.housingOwnerships.find((h) => h.endAge === null);
+      let newImprovements: HomeImprovement[] = activeHousing ? (activeHousing.improvements as HomeImprovement[] || []) : [];
 
       // Compute all deltas before the transaction
       for (const item of cartItems) {
@@ -1485,6 +1496,41 @@ export async function executeActions(req: Request, res: Response): Promise<void>
             : action.name === 'Audition for Movies' ? 'Movie' 
             : 'TV Show';
           newActingProgress = addActingRole(newActingProgress, roleType, currentYear, pay.flat, actionSucceeded);
+        }
+        
+        // Track home improvements
+        if (action.name === 'Install a Pool') {
+          const cost = resolveCartItemCost(action, item, {
+            timeBlocks: tb,
+            familySize,
+            playerAge: player.age,
+            playerJobTitles: jobTitles,
+            hasInsurance: player.hasHealthInsurance,
+            hasBike,
+            ...homeValueContext,
+          });
+          newImprovements = addPool(newImprovements, currentYear, cost);
+        } else if (action.name === 'Install Solar Panels') {
+          const cost = resolveCartItemCost(action, item, {
+            timeBlocks: tb,
+            familySize,
+            playerAge: player.age,
+            playerJobTitles: jobTitles,
+            hasInsurance: player.hasHealthInsurance,
+            hasBike,
+            ...homeValueContext,
+          });
+          newImprovements = addSolarPanels(newImprovements, currentYear, cost);
+        } else if (action.name === 'Remodel Home') {
+          // User enters amount to spend
+          const userInputAmount = item.selectedOption ? parseFloat(item.selectedOption) : 0;
+          if (userInputAmount > 0) {
+            // Value increase is 50-80% of cost
+            const minIncrease = userInputAmount * 0.5;
+            const maxIncrease = userInputAmount * 0.8;
+            const valueIncrease = Math.floor(Math.random() * (maxIncrease - minIncrease + 1)) + minIncrease;
+            newImprovements = addRemodel(newImprovements, currentYear, userInputAmount, valueIncrease);
+          }
         }
       }
 
@@ -1689,6 +1735,14 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         // Update session pitcher
         if (totalLemonsEarned > 0) {
           await adjustPitcherLemons(tx, gameSessionId, player.id, totalLemonsEarned);
+        }
+        
+        // Update home improvements if any were added
+        if (activeHousing && newImprovements.length > (activeHousing.improvements as HomeImprovement[] || []).length) {
+          await tx.housingOwnership.update({
+            where: { id: activeHousing.id },
+            data: { improvements: newImprovements as Prisma.InputJsonValue },
+          });
         }
       });
 
