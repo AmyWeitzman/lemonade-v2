@@ -25,6 +25,18 @@ import { actionDeedReward } from '../lib/goodDeeds';
 import { actionTimeBucket } from '../lib/timeAllocations';
 import { adjustPitcherLemons } from '../lib/pitcher';
 import {
+  addWritingTimeBlocks,
+  publishBook,
+  addMusicRelease,
+  addActingRole,
+  hasUnpublishedBook,
+  hasReleasedEPOrAlbum,
+  hasReleasedAlbum,
+  type WritingProgress,
+  type MusicProgress,
+  type ActingProgress,
+} from '../lib/careerProgress';
+import {
   checkActionEligibility,
   calculateActionCost,
   actionPay,
@@ -115,6 +127,11 @@ function formatMoney(amount: number): string {
 
 function buildEligibilityPlayer(player: FullPlayer, currentYear?: number): PlayerForEligibility {
   const p = asExtended(player);
+  
+  // Check career progress for eligibility flags
+  const writingProgress = p.writingProgress as WritingProgress | null;
+  const musicProgress = p.musicProgress as MusicProgress | null;
+  
   return {
     age: p.age,
     health: p.health,
@@ -149,6 +166,13 @@ function buildEligibilityPlayer(player: FullPlayer, currentYear?: number): Playe
       endAge: v.endAge,
       vehicle: { type: v.vehicle.type, passengerCapacity: v.vehicle.passengerCapacity },
     })),
+    // Add career progress flags
+    playerFlags: {
+      hasUnpublishedBook: hasUnpublishedBook(writingProgress),
+      hasReleasedEPOrAlbum: hasReleasedEPOrAlbum(musicProgress),
+      hasReleasedAlbum: hasReleasedAlbum(musicProgress),
+      writeABookTimeBlocksCompleted: (writingProgress?.currentBookTimeBlocks ?? 0) >= 20,
+    },
   };
 }
 
@@ -1391,6 +1415,11 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       if (triedForChild && !expectedBabies) stressDelta += 2;
       const skillGains: Record<string, number> = {};
       const traitGains: Record<string, number> = {};
+      
+      // Career progress tracking
+      let newWritingProgress: WritingProgress | null = player.writingProgress as WritingProgress | null;
+      let newMusicProgress: MusicProgress | null = player.musicProgress as MusicProgress | null;
+      let newActingProgress: ActingProgress | null = player.actingProgress as ActingProgress | null;
 
       // Compute all deltas before the transaction
       for (const item of cartItems) {
@@ -1431,6 +1460,32 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         const { skills, traits } = calculateAttributeGains(action, tb, itemEffects, player);
         for (const [k, v] of Object.entries(skills)) skillGains[k] = (skillGains[k] ?? 0) + v;
         for (const [k, v] of Object.entries(traits)) traitGains[k] = (traitGains[k] ?? 0) + v;
+        
+        // Track career progress
+        if (action.name === 'Write a Book') {
+          newWritingProgress = addWritingTimeBlocks(newWritingProgress, tb);
+        } else if (action.name === 'Self-Publish Book') {
+          newWritingProgress = publishBook(newWritingProgress, currentYear, pay.flat);
+        } else if (action.name === 'Submit Book to Publisher') {
+          // Check if publisher accepts (writing >= 80 && creativity >= 70)
+          const writing = (player.skills as Record<string, number>).writing ?? 0;
+          const creativity = (player.skills as Record<string, number>).creativity ?? 0;
+          const publishCriteria = itemEffects.publishCriteria as { writing: number; creativity: number } | undefined;
+          
+          if (publishCriteria && writing >= publishCriteria.writing && creativity >= publishCriteria.creativity) {
+            newWritingProgress = publishBook(newWritingProgress, currentYear, pay.flat);
+          }
+          // If rejected, no book is published (player can try again or self-publish)
+        } else if (action.name === 'Release EP') {
+          newMusicProgress = addMusicRelease(newMusicProgress, 'EP', currentYear, pay.flat);
+        } else if (action.name === 'Release Album') {
+          newMusicProgress = addMusicRelease(newMusicProgress, 'Album', currentYear, pay.flat);
+        } else if (['Audition for Commercials', 'Audition for Movies', 'Audition for TV Shows'].includes(action.name)) {
+          const roleType = action.name === 'Audition for Commercials' ? 'Commercial' 
+            : action.name === 'Audition for Movies' ? 'Movie' 
+            : 'TV Show';
+          newActingProgress = addActingRole(newActingProgress, roleType, currentYear, pay.flat, actionSucceeded);
+        }
       }
 
       // Compute new health values
@@ -1625,6 +1680,9 @@ export async function executeActions(req: Request, res: Response): Promise<void>
             skills: newSkills,
             traits: newTraits,
             certifications: newCertifications as Prisma.InputJsonValue,
+            ...(newWritingProgress ? { writingProgress: newWritingProgress as Prisma.InputJsonValue } : {}),
+            ...(newMusicProgress ? { musicProgress: newMusicProgress as Prisma.InputJsonValue } : {}),
+            ...(newActingProgress ? { actingProgress: newActingProgress as Prisma.InputJsonValue } : {}),
           } as Parameters<typeof tx.player.update>[0]['data'],
         });
 
