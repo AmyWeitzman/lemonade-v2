@@ -138,158 +138,68 @@ Time blocks reserved so player can't spend all blocks and get stuck.
 
 ## 🔴 Critical Issues (Game-Breaking)
 
-### 1. Skill & Trait Gains ARE Working ✅ (Audit Correction)
-**Status:** WORKING as of PR #32
+### 1. Actor Audition Logic Not Implemented ❌
+**Severity:** CRITICAL  
+**Impact:** Actor career path non-functional
 
-Regular skill/trait building actions (Take an Art Class, Go to the Gym, Join Toastmasters, etc.) ARE correctly applying gains to player records. The execute route calculates gains and persists them:
+**Problem:**
+Actor audition actions have success/failure conditional logic that needs to:
+1. Calculate success chance based on skill tiers
+2. Roll for success/failure  
+3. Apply different effects based on outcome
+4. Use complex salary formulas for successful auditions
 
-```typescript
-// Skills/traits ARE being saved:
-await tx.player.update({
-  where: { id: player.id },
-  data: {
-    skills: newSkills,  // ✅ Applied
-    traits: newTraits,  // ✅ Applied
-  }
-});
-```
-
-**What IS broken:** Schoolwork actions that use `"skillGains": "program"` (see issue #2).
+These are also "express" actions requiring dedicated routes.
 
 ---
 
-### OLD ISSUE 1 NOW RECLASSIFIED: Career Actions Have No Execution Logic ❌
-**Severity:** CRITICAL  
-**Impact:** Musician, Actor, Author career paths non-functional
-
-**Broken Actions:**
-- **Musician Career:**
-  - Release EP
-  - Release Album
-  - Headline National Tour
-  - Headline International Tour
-  - Open for Tour Headliner
-
-- **Actor Career:**
-  - Audition for Commercials
-  - Audition for Movies
-  - Audition for TV Shows
-
-- **Author Career:**
-  - Write a Book
-  - Self-Publish Book
-  - Submit Book to Publisher
+### 2. Career Progress Tracking Missing ❌  
+**Severity:** HIGH
+**Impact:** Can't track writing progress, releases, etc.
 
 **Problem:**
-These actions have complex salary formulas and state tracking (e.g., writing progress, album releases) defined in seed data, but the execution route doesn't implement them.
+Career actions need state tracking:
+- Writing progress (time blocks spent writing, books published)
+- Music releases (hasReleasedEP, hasReleasedAlbum for eligibility)
+- Acting history (for agent eligibility)
 
-**Evidence:**
-```typescript
-// Seed data defines salary formulas:
-{
-  "name": "Release EP",
-  "effects": {
-    "salaryFormula": {
-      "inputs": ["music", "creativity"],
-      "tiers": [
-        { "min": 100, "max": 133, "incomeMin": 0, "incomeMax": 10000, "distribution": "skewed_right" },
-        // ... complex income calculation
-      ]
-    }
-  }
-}
-
-// But backend/src/routes/actions.ts POST /api/actions/execute 
-// has no code to:
-// - Calculate income from these formulas
-// - Track writing/acting/music progress
-// - Apply success/failure outcomes (actor auditions)
-// - Track releases for eligibility checks
-```
-
-**Missing Implementation:**
-1. Salary formula evaluator for skill-based income ranges
-2. Career progress tracking (writingProgress, actingProgress, musicProgress in schema)
-3. Success roll logic for auditions
-4. Release tracking (hasReleasedEP, hasReleasedAlbum requirements)
+Schema supports this via `writingProgress`, `actingProgress`, `musicProgress` JSONB fields in Player model, but no code updates these.
 
 ---
 
-### 2. Schoolwork Actions Don't Grant Skills ❌
-**Severity:** CRITICAL  
-**Impact:** Education actions have no effect on character development
+## ✅ Recently Fixed (This Session)
 
-**Problem:**
-Schoolwork actions use `"skillGains": "program"` to indicate they should load skills from the player's active education program, but `calculateAttributeGains()` only looks for direct skill/trait values, not this special marker.
+### Fixed #1: Schoolwork Actions Now Grant Skills ✅
 
-**Evidence:**
-```typescript
-// Seed data for schoolwork actions:
-{
-  "name": "Attend Classes",
-  "effects": {
-    "skillGains": "program"  // Should lookup program.skillGains
-  }
-}
+Modified `calculateAttributeGains()` to handle `"skillGains": "program"` marker. Schoolwork actions (Attend Classes, Study, Research, etc.) now properly load skill gains from the player's active education program and multiply by time blocks.
 
-// But calculateAttributeGains() only checks for direct values:
-function calculateAttributeGains(action, timeBlocks, effectsOverride) {
-  // Only looks for keys like "math", "science", "musicPerBlock", etc.
-  // Does NOT handle "skillGains": "program"
-}
-```
+### Fixed #2: Career Action Salary Formulas ✅  
 
-**Affected Actions:** ALL schoolwork actions
-- Attend Classes
-- Study  
-- Complete Coursework
-- Research
-- Go to Office Hours
-- Go to a Review Session
-- Work on Thesis
-- Work on Dissertation
-- Publish a Paper
-- Speak at a Conference
+Implemented `evaluateSalaryFormula()` to handle complex income calculations:
+- Tier-based formulas (Release EP/Album) with skill score tiers
+- Uniform distribution (National/International Tours)
+- Skewed distributions for realistic income variance
+- Threshold-based formulas (Book publishing)
 
-**Result:** Going to college and doing academic actions grants zero skills. Only the degree credential matters, not the learning process.
+Musician career actions now correctly calculate and apply income.
 
-**Note:** Regular actions (Take an Art Class, etc.) DO work - their skills ARE being applied correctly.
+### Verified Working #3: Skills & Traits Persistence ✅
+
+Regular skill/trait building actions correctly apply gains. Initial audit incorrectly flagged this as broken.
+
+### Verified Working #4: Income from Gig Actions ✅
+
+Tutoring, Babysitting, Summer Teaching, and musician gigs correctly calculate and apply income. Initial audit incorrectly flagged this as broken.
+
+### Verified Working #5: User Input Options ✅
+
+`resolveActionEffects()` correctly merges selected option effects. Study Abroad, Internships, Campus Clubs work correctly. Initial audit incorrectly flagged this as broken.
 
 ---
 
-### 3. Income from Actions Not Applied ❌
-**Severity:** CRITICAL  
-**Impact:** Gig economy actions worthless
+## 🟠 High Priority Issues
 
-**Broken Income Actions:**
-- Tutor ($115-$450 per time block based on skill level)
-- Babysit ($150 per time block)
-- Be a Lifeguard ($400 for 6 blocks)
-- Teach Summer Courses ($20,000 for teachers, $30,000 for professors)
-- Perform at Bar ($500)
-- Perform at School Dance ($500)
-- Perform at County Fair ($500)
-
-**Problem:**
-```typescript
-// backend/src/lib/actions.ts:actionPay calculates income:
-const pay = actionPay(effects, skills, jobs);
-// pay = { flat: 20000, perBlock: 450 }
-
-// But execution route never does:
-// player.money += (pay.flat + pay.perBlock * timeBlocks);
-```
-
-**Result:** Players can't earn supplemental income. Major financial balancing issue.
-
----
-
-### 4. Schoolwork Actions Don't Grant Skills ❌
-**Severity:** CRITICAL  
-**Impact:** Education system has no effect on character development
-
-**Problem:**
-Schoolwork actions (Attend Classes, Study, Research, etc.) define `skillGains: "program"` to pull from the education program's skill gains, but this lookup never happens.
+### 3. Express Action Routes Missing ❌
 
 **Evidence:**
 ```typescript
