@@ -25,6 +25,25 @@ import { actionDeedReward } from '../lib/goodDeeds';
 import { actionTimeBucket } from '../lib/timeAllocations';
 import { adjustPitcherLemons } from '../lib/pitcher';
 import {
+  addWritingTimeBlocks,
+  publishBook,
+  addMusicRelease,
+  addActingRole,
+  hasUnpublishedBook,
+  hasReleasedEPOrAlbum,
+  hasReleasedAlbum,
+  type WritingProgress,
+  type MusicProgress,
+  type ActingProgress,
+} from '../lib/careerProgress';
+import {
+  addPool,
+  addSolarPanels,
+  addRemodel,
+  hasImprovement,
+  type HomeImprovement,
+} from '../lib/homeImprovements';
+import {
   checkActionEligibility,
   calculateActionCost,
   actionPay,
@@ -33,6 +52,7 @@ import {
   getSelectedOption,
   resolveActionEffects,
   actionRequiresPTO,
+  rollConditionalAction,
   ActionRow,
   PlayerForEligibility,
   ActionHistoryRecord,
@@ -114,6 +134,11 @@ function formatMoney(amount: number): string {
 
 function buildEligibilityPlayer(player: FullPlayer, currentYear?: number): PlayerForEligibility {
   const p = asExtended(player);
+  
+  // Check career progress for eligibility flags
+  const writingProgress = p.writingProgress as WritingProgress | null;
+  const musicProgress = p.musicProgress as MusicProgress | null;
+  
   return {
     age: p.age,
     health: p.health,
@@ -132,7 +157,7 @@ function buildEligibilityPlayer(player: FullPlayer, currentYear?: number): Playe
     housingOwnerships: p.housingOwnerships.map((h) => ({
       endAge: h.endAge,
       housingName: h.housing.name,
-      improvements: h.improvements,
+      improvements: h.improvements as HomeImprovement[],
     })),
     employments: p.employments.map((e) => ({
       isActive: e.isActive,
@@ -148,6 +173,13 @@ function buildEligibilityPlayer(player: FullPlayer, currentYear?: number): Playe
       endAge: v.endAge,
       vehicle: { type: v.vehicle.type, passengerCapacity: v.vehicle.passengerCapacity },
     })),
+    // Add career progress flags
+    playerFlags: {
+      hasUnpublishedBook: hasUnpublishedBook(writingProgress),
+      hasReleasedEPOrAlbum: hasReleasedEPOrAlbum(musicProgress),
+      hasReleasedAlbum: hasReleasedAlbum(musicProgress),
+      writeABookTimeBlocksCompleted: (writingProgress?.currentBookTimeBlocks ?? 0) >= 20,
+    },
   };
 }
 
@@ -253,6 +285,7 @@ function calculateAttributeGains(
   action: ActionRow,
   timeBlocks: number,
   effectsOverride?: Record<string, unknown>,
+  player?: FullPlayer,
 ): { skills: Record<string, number>; traits: Record<string, number> } {
   const effects = effectsOverride ?? ((action.effects ?? {}) as Record<string, unknown>);
   const skills: Record<string, number> = {};
@@ -263,6 +296,32 @@ function calculateAttributeGains(
     'bravery', 'perseverance', 'charisma', 'compassion', 'creativity', 'organization',
     'patience', 'caution', 'sociability', 'stressTolerance', 'goodWithKids', 'physicalAbility', 'communication',
   ];
+
+  // Handle program-based skill gains for schoolwork actions
+  if (effects.skillGains === 'program' && player) {
+    const activeEducation = player.educations.find((e) => e.isActive && !e.graduated);
+    if (activeEducation) {
+      const programSkills = activeEducation.program.skillGains as { automatic?: Record<string, number>; major?: Record<string, number> } | null;
+      if (programSkills) {
+        // Automatic skills (everyone gets these)
+        if (programSkills.automatic) {
+          for (const [key, val] of Object.entries(programSkills.automatic)) {
+            if (SKILL_KEYS.includes(key) && typeof val === 'number') {
+              skills[key] = (skills[key] ?? 0) + val * timeBlocks;
+            }
+          }
+        }
+        // Major skills (from chosen field of study)
+        if (programSkills.major) {
+          for (const [key, val] of Object.entries(programSkills.major)) {
+            if (SKILL_KEYS.includes(key) && typeof val === 'number') {
+              skills[key] = (skills[key] ?? 0) + val * timeBlocks;
+            }
+          }
+        }
+      }
+    }
+  }
 
   for (const [key, val] of Object.entries(effects)) {
     const perBlockMatch = key.match(/^(\w+)PerBlock$/);
@@ -537,7 +596,7 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
              eligibilityReasons: eligResult.reasons,
              calculatedCost: cost,
          calculatedLemons: lemons,
-        pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, jobTitles),
+        pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, eligPlayer.traits, jobTitles),
       };
     });
 
@@ -628,7 +687,7 @@ router.get('/search', authorize, async (req: Request, res: Response): Promise<vo
             eligible: eligResult.eligible,
              eligibilityReasons: eligResult.reasons,
              calculatedCost: cost,
-             pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, jobTitles),
+             pay: actionPay((a.effects ?? {}) as Record<string, unknown>, eligPlayer.skills, eligPlayer.traits, jobTitles),
            };
         });
         res.json({ actions: annotated });
@@ -1363,14 +1422,40 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       if (triedForChild && !expectedBabies) stressDelta += 2;
       const skillGains: Record<string, number> = {};
       const traitGains: Record<string, number> = {};
+      
+      // Career progress tracking
+      let newWritingProgress: WritingProgress | null = player.writingProgress as WritingProgress | null;
+      let newMusicProgress: MusicProgress | null = player.musicProgress as MusicProgress | null;
+      let newActingProgress: ActingProgress | null = player.actingProgress as ActingProgress | null;
+      
+      // Home improvements tracking
+      const activeHousing = player.housingOwnerships.find((h) => h.endAge === null);
+      let newImprovements: HomeImprovement[] = activeHousing ? (activeHousing.improvements as HomeImprovement[] || []) : [];
 
       // Compute all deltas before the transaction
       for (const item of cartItems) {
         const action = actionMap.get(item.actionId)!;
         const split = resolveCartItemBlocks(action, item);
         const tb = totalBlocks(split);
-        const itemEffects = resolveActionEffects(action, item.selectedOption);
-        const pay = actionPay(itemEffects, eligPlayer.skills, jobTitles);
+        
+        // Handle conditional actions (actor auditions with success/failure)
+        const baseEffects = resolveActionEffects(action, item.selectedOption);
+        const hasConditionalLogic = baseEffects.success || baseEffects.failure;
+        
+        let itemEffects = baseEffects;
+        let actionSucceeded = true;
+        
+        if (hasConditionalLogic) {
+          const [success, conditionalEffects] = rollConditionalAction(
+            { ...action, effects: baseEffects },
+            eligPlayer.skills,
+            eligPlayer.traits,
+          );
+          actionSucceeded = success;
+          itemEffects = conditionalEffects;
+        }
+        
+        const pay = actionPay(itemEffects, eligPlayer.skills, eligPlayer.traits, jobTitles);
         incomeEarned += pay.flat + pay.perBlock * tb;
 
         const reward = actionDeedReward(calculateLemonsEarned(action, tb, itemEffects), itemEffects,
@@ -1383,9 +1468,70 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         healthDeltaPerm += permanent;
         stressDelta += calculateStressDelta(action, tb, itemEffects, split.ptoBlocks + split.unpaidBlocks);
 
-        const { skills, traits } = calculateAttributeGains(action, tb, itemEffects);
+        const { skills, traits } = calculateAttributeGains(action, tb, itemEffects, player);
         for (const [k, v] of Object.entries(skills)) skillGains[k] = (skillGains[k] ?? 0) + v;
         for (const [k, v] of Object.entries(traits)) traitGains[k] = (traitGains[k] ?? 0) + v;
+        
+        // Track career progress
+        if (action.name === 'Write a Book') {
+          newWritingProgress = addWritingTimeBlocks(newWritingProgress, tb);
+        } else if (action.name === 'Self-Publish Book') {
+          newWritingProgress = publishBook(newWritingProgress, currentYear, pay.flat);
+        } else if (action.name === 'Submit Book to Publisher') {
+          // Check if publisher accepts (writing >= 80 && creativity >= 70)
+          const writing = (player.skills as Record<string, number>).writing ?? 0;
+          const creativity = (player.skills as Record<string, number>).creativity ?? 0;
+          const publishCriteria = itemEffects.publishCriteria as { writing: number; creativity: number } | undefined;
+          
+          if (publishCriteria && writing >= publishCriteria.writing && creativity >= publishCriteria.creativity) {
+            newWritingProgress = publishBook(newWritingProgress, currentYear, pay.flat);
+          }
+          // If rejected, no book is published (player can try again or self-publish)
+        } else if (action.name === 'Release EP') {
+          newMusicProgress = addMusicRelease(newMusicProgress, 'EP', currentYear, pay.flat);
+        } else if (action.name === 'Release Album') {
+          newMusicProgress = addMusicRelease(newMusicProgress, 'Album', currentYear, pay.flat);
+        } else if (['Audition for Commercials', 'Audition for Movies', 'Audition for TV Shows'].includes(action.name)) {
+          const roleType = action.name === 'Audition for Commercials' ? 'Commercial' 
+            : action.name === 'Audition for Movies' ? 'Movie' 
+            : 'TV Show';
+          newActingProgress = addActingRole(newActingProgress, roleType, currentYear, pay.flat, actionSucceeded);
+        }
+        
+        // Track home improvements
+        if (action.name === 'Install a Pool') {
+          const cost = resolveCartItemCost(action, item, {
+            timeBlocks: tb,
+            familySize,
+            playerAge: player.age,
+            playerJobTitles: jobTitles,
+            hasInsurance: player.hasHealthInsurance,
+            hasBike,
+            ...homeValueContext,
+          });
+          newImprovements = addPool(newImprovements, currentYear, cost);
+        } else if (action.name === 'Install Solar Panels') {
+          const cost = resolveCartItemCost(action, item, {
+            timeBlocks: tb,
+            familySize,
+            playerAge: player.age,
+            playerJobTitles: jobTitles,
+            hasInsurance: player.hasHealthInsurance,
+            hasBike,
+            ...homeValueContext,
+          });
+          newImprovements = addSolarPanels(newImprovements, currentYear, cost);
+        } else if (action.name === 'Remodel Home') {
+          // User enters amount to spend
+          const userInputAmount = item.selectedOption ? parseFloat(item.selectedOption) : 0;
+          if (userInputAmount > 0) {
+            // Value increase is 50-80% of cost
+            const minIncrease = userInputAmount * 0.5;
+            const maxIncrease = userInputAmount * 0.8;
+            const valueIncrease = Math.floor(Math.random() * (maxIncrease - minIncrease + 1)) + minIncrease;
+            newImprovements = addRemodel(newImprovements, currentYear, userInputAmount, valueIncrease);
+          }
+        }
       }
 
       // Compute new health values
@@ -1580,12 +1726,23 @@ export async function executeActions(req: Request, res: Response): Promise<void>
             skills: newSkills,
             traits: newTraits,
             certifications: newCertifications as Prisma.InputJsonValue,
+            ...(newWritingProgress ? { writingProgress: newWritingProgress as Prisma.InputJsonValue } : {}),
+            ...(newMusicProgress ? { musicProgress: newMusicProgress as Prisma.InputJsonValue } : {}),
+            ...(newActingProgress ? { actingProgress: newActingProgress as Prisma.InputJsonValue } : {}),
           } as Parameters<typeof tx.player.update>[0]['data'],
         });
 
         // Update session pitcher
         if (totalLemonsEarned > 0) {
           await adjustPitcherLemons(tx, gameSessionId, player.id, totalLemonsEarned);
+        }
+        
+        // Update home improvements if any were added
+        if (activeHousing && newImprovements.length > (activeHousing.improvements as HomeImprovement[] || []).length) {
+          await tx.housingOwnership.update({
+            where: { id: activeHousing.id },
+            data: { improvements: newImprovements as Prisma.InputJsonValue },
+          });
         }
       });
 
