@@ -38,8 +38,10 @@ function abbrevNumber(n: number): string {
   if (abs >= 1_000) {
     return `$${Math.floor(n / 100) / 10}K`;
   }
-  return `$${n.toLocaleString()}`;
+  return formatBalance(n);
 }
+
+import { formatBalance } from '../../lib/money';
 
 // ─── Mini Pitcher SVG ─────────────────────────────────────────────────────────
 

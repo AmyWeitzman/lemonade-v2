@@ -18,7 +18,7 @@ export interface InflationRates {
   homeInsurance: number; // 7–9%  — home insurance
   healthcare: number;    // 4–7%  — health insurance, chronic conditions
   groceries: number;     // 3–5%  — food
-  general: number;       // 2–4%  — everything else (vehicles, actions, tuition, misc, pets, child/tax/CPR)
+  general: number;       // 2–4%  — vehicles, tuition, misc, pets, child/tax/CPR
   /** @deprecated retained for backward compatibility with old sessions; treated as `general` */
   other?: number;
 }
@@ -93,11 +93,7 @@ export function getAccumulatedMultiplier(
  *  - Housing: rent and purchase price on active HousingOwnership records
  *  - Salaries: currentSalary on active Employment records
  *  - Vehicle insurance: autoInsuranceRate on the Player record
- *  - Action costs: inflated via the `other` rate on all Action records (session-wide, called once)
- *
- * NOTE: Action cost inflation is applied globally (not per-player) and should only
- * be called once per year cycle, not once per player. The caller (startNewYear) is
- * responsible for calling applyActionCostInflation separately.
+ *  - Action prices use the session year when quoted (see priceActionForYear).
  */
 /**
  * Apply housing and vehicle catalog inflation globally (Req 20.1, 20.3, 20.4).
@@ -113,7 +109,7 @@ export function getAccumulatedMultiplier(
  *  - homeInsurance → Housing insurance
  *  - salary rate   → Job base salaries
  *  - autoInsurance → Vehicle insurance base
- *  - other rate    → Vehicle purchase/running costs, Action costs,
+ *  - general rate  → Vehicle purchase/running costs,
  *                    EducationProgram tuition, Card effect costs
  */
 export async function applyGlobalCatalogInflation(rates: InflationRates): Promise<void> {
@@ -128,15 +124,15 @@ export async function applyGlobalCatalogInflation(rates: InflationRates): Promis
       where: { id: housing.id },
       data: {
         rentPerYear: housing.rentPerYear !== null
-          ? housing.rentPerYear * (1 + rates.housing)
+          ? Math.round(housing.rentPerYear * (1 + rates.housing))
           : undefined,
         purchasePrice: housing.purchasePrice !== null
-          ? housing.purchasePrice * (1 + rates.housing)
+          ? Math.round(housing.purchasePrice * (1 + rates.housing))
           : undefined,
-        utilitiesBase: housing.utilitiesBase * (1 + general),
-        utilitiesPerPerson: housing.utilitiesPerPerson * (1 + general),
+        utilitiesBase: Math.round(housing.utilitiesBase * (1 + general)),
+        utilitiesPerPerson: Math.round(housing.utilitiesPerPerson * (1 + general)),
         insurancePerYear: housing.insurancePerYear !== null
-          ? housing.insurancePerYear * (1 + rates.homeInsurance)
+          ? Math.round(housing.insurancePerYear * (1 + rates.homeInsurance))
           : undefined,
       },
     });
@@ -158,31 +154,14 @@ export async function applyGlobalCatalogInflation(rates: InflationRates): Promis
       where: { id: vehicle.id },
       data: {
         purchasePrice: vehicle.purchasePrice !== null
-          ? vehicle.purchasePrice * (1 + general)
+          ? Math.round(vehicle.purchasePrice * (1 + general))
           : undefined,
         annualCost: vehicle.annualCost !== null
-          ? vehicle.annualCost * (1 + general)
+          ? Math.round(vehicle.annualCost * (1 + general))
           : undefined,
-        insuranceBase: vehicle.insuranceBase * (1 + rates.autoInsurance),
-        gasPerYear: vehicle.gasPerYear * (1 + general),
-        maintenanceBase: vehicle.maintenanceBase * (1 + general),
-      },
-    });
-  }
-
-  // ── Actions ───────────────────────────────────────────────────────────────
-  const allActions = await prisma.action.findMany({
-    where: { cost: { gt: 0 } },
-    select: { id: true, cost: true, baseCost: true },
-  });
-  for (const action of allActions) {
-    await prisma.action.update({
-      where: { id: action.id },
-      data: {
-        cost: action.cost * (1 + general),
-        baseCost: action.baseCost !== null
-          ? action.baseCost * (1 + general)
-          : undefined,
+        insuranceBase: Math.round(vehicle.insuranceBase * (1 + rates.autoInsurance)),
+        gasPerYear: Math.round(vehicle.gasPerYear * (1 + general)),
+        maintenanceBase: Math.round(vehicle.maintenanceBase * (1 + general)),
       },
     });
   }
@@ -195,9 +174,9 @@ export async function applyGlobalCatalogInflation(rates: InflationRates): Promis
     await prisma.educationProgram.update({
       where: { id: program.id },
       data: {
-        tuitionFullTime: program.tuitionFullTime * (1 + general),
+        tuitionFullTime: Math.round(program.tuitionFullTime * (1 + general)),
         tuitionPartTime: program.tuitionPartTime !== null
-          ? program.tuitionPartTime * (1 + general)
+          ? Math.round(program.tuitionPartTime * (1 + general))
           : undefined,
       },
     });
@@ -211,7 +190,7 @@ export async function applyGlobalCatalogInflation(rates: InflationRates): Promis
       await prisma.card.update({
         where: { id: card.id },
         data: {
-          effects: { ...effects, cost: effects.cost * (1 + general) } as any,
+          effects: { ...effects, cost: Math.round(effects.cost * (1 + general)) } as any,
         },
       });
     }
@@ -244,5 +223,3 @@ export async function applyInflation(
     });
   }
 }
-
-// ─── applyActionCostInflation is now handled inside applyGlobalCatalogInflation ─

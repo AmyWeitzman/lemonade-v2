@@ -1,4 +1,5 @@
 import type { Server, Socket } from 'socket.io';
+import Redis from 'ioredis';
 import { prisma } from '../lib/prisma';
 import { stripHtml } from '../lib/messages';
 import {
@@ -11,15 +12,36 @@ import {
 type IO = Server<ClientToServerEvents, ServerToClientEvents, InterServerEvents, SocketData>;
 type AppSocket = Socket<ClientToServerEvents, ServerToClientEvents, InterServerEvents, SocketData>;
 
-// Lazy-load Redis to avoid import errors if Redis is not configured
-let redis: import('ioredis').Redis | null = null;
+let redis: Redis | undefined;
+let redisWarningLogged = false;
 
-async function getRedis(): Promise<import('ioredis').Redis> {
+function warnRedisUnavailable() {
+  if (redisWarningLogged) return;
+  redisWarningLogged = true;
+  console.warn('[socket] Redis unavailable; skipping last-seen updates until it reconnects. Check REDIS_URL and the Redis service.');
+}
+
+async function updateLastSeen(playerId: string, lastSeen?: string): Promise<void> {
+  const url = process.env.REDIS_URL?.trim();
+  if (!url) return;
   if (!redis) {
-    const { default: Redis } = await import('ioredis');
-    redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379');
+    redis = new Redis(url, {
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 0,
+      commandTimeout: 1000,
+      retryStrategy: (attempt) => Math.min(attempt * 500, 10_000),
+    });
+    redis.on('error', warnRedisUnavailable);
+    redis.on('ready', () => { redisWarningLogged = false; });
   }
-  return redis;
+  if (redis.status !== 'ready') return;
+  try {
+    const key = `player:${playerId}:lastSeen`;
+    if (lastSeen === undefined) await redis.del(key);
+    else await redis.set(key, lastSeen);
+  } catch {
+    warnRedisUnavailable();
+  }
 }
 
 function roomName(gameSessionId: string): string {
@@ -111,16 +133,6 @@ export async function handleDisconnect(socket: AppSocket, io: IO): Promise<void>
 
   console.log(`[socket] disconnected: ${socket.id} (player: ${playerName ?? 'unknown'})`);
 
-  // Store last-seen in Redis
-  if (playerId) {
-    try {
-      const r = await getRedis();
-      await r.set(`player:${playerId}:lastSeen`, new Date().toISOString());
-    } catch (err) {
-      console.error('[socket] Redis lastSeen error:', err);
-    }
-  }
-
   // Notify room
   if (gameSessionId && playerId) {
     io.to(roomName(gameSessionId)).emit('playerLeft', {
@@ -129,6 +141,7 @@ export async function handleDisconnect(socket: AppSocket, io: IO): Promise<void>
       gameSessionId,
     });
   }
+  if (playerId) await updateLastSeen(playerId, new Date().toISOString());
 }
 
 /**
@@ -162,15 +175,8 @@ export async function handleReconnect(socket: AppSocket, io: IO): Promise<void> 
     gameSessionId,
   });
 
-  // Clear last-seen from Redis
-  try {
-    const r = await getRedis();
-    await r.del(`player:${player.id}:lastSeen`);
-  } catch (err) {
-    console.error('[socket] Redis reconnect error:', err);
-  }
-
   console.log(`[socket] ${player.name} (${socket.id}) reconnected to room ${roomName(gameSessionId)}`);
+  await updateLastSeen(player.id);
 }
 
 const SUPPORTED_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🎉', '🍋', '💪', '🤔', '👏'];

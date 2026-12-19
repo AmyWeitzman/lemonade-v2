@@ -5,7 +5,6 @@
 import {
   Box, Paper, Typography, Stack, Divider, Chip, LinearProgress,
 } from '@mui/material';
-import HomeIcon from '@mui/icons-material/Home';
 import DirectionsCarIcon from '@mui/icons-material/DirectionsCar';
 import HealthAndSafetyIcon from '@mui/icons-material/HealthAndSafety';
 import ChildCareIcon from '@mui/icons-material/ChildCare';
@@ -18,6 +17,7 @@ import ReceiptIcon from '@mui/icons-material/Receipt';
 import AccountBalanceIcon from '@mui/icons-material/AccountBalance';
 import CreditCardIcon from '@mui/icons-material/CreditCard';
 import type { ExpenseBreakdown } from './types';
+import GameEmoji from '../../components/GameEmoji';
 
 const HARVEST_GOLD = '#F5A623';
 const HARVEST_GREEN = '#4CAF50';
@@ -115,7 +115,7 @@ export default function ExpensesBreakdown({
       <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
         {/* Housing */}
         <ExpenseRow
-          icon={<HomeIcon fontSize="small" />}
+           icon={<GameEmoji emoji="🏠" />}
           label="Housing"
           amount={expenses.housing}
           total={grandTotal}

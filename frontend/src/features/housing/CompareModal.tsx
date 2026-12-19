@@ -11,11 +11,12 @@ import CloseIcon from '@mui/icons-material/Close';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import BlockIcon from '@mui/icons-material/Block';
 import type { HousingItem } from './types';
+import GameEmoji from '../../components/GameEmoji';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function fmt(n: number): string {
-  return '$' + n.toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 0 });
 }
 
 function typeLabel(type: string): string {
@@ -23,7 +24,7 @@ function typeLabel(type: string): string {
     parent: '👨‍👩‍👧 Parents',
     dorm: '🏫 Dorm',
     apartment: '🏢 Apartment',
-    house: '🏡 House',
+    house: '🏠 House',
   };
   return labels[type] ?? type;
 }
@@ -93,7 +94,7 @@ export default function CompareModal({ open, housing, onClose, onSelect, onRemov
       <DialogTitle sx={{ pb: 1 }}>
         <Stack direction="row" alignItems="center" justifyContent="space-between">
           <Typography variant="h6" fontWeight={700}>
-            🏠 Compare Housing
+            <GameEmoji emoji="🏠" /> Compare Housing
           </Typography>
           <IconButton size="small" onClick={onClose} aria-label="Close compare">
             <CloseIcon />

@@ -76,7 +76,7 @@ export async function acquireHousing(
 
   // Buying a home is paid in full from cash (there are no mortgages). The caller
   // must ensure the player can cover `purchasePrice − saleProceeds` first.
-  const purchasePrice = housing.isRental ? 0 : housing.purchasePrice ?? 0;
+  const purchasePrice = housing.isRental ? 0 : Math.round(housing.purchasePrice ?? 0);
   const moneyDelta = saleProceeds - purchasePrice;
 
   if (currentOwnership) {
@@ -95,7 +95,7 @@ export async function acquireHousing(
       housingId,
       startAge: player.age,
       isRental: housing.isRental,
-      purchasePrice: housing.isRental ? null : housing.purchasePrice,
+      purchasePrice: housing.isRental ? null : purchasePrice,
       totalRentPaid: 0,
       yearsLived: 0,
       chosenLocation: resolvedLocation,

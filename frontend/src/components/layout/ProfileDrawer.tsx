@@ -174,7 +174,7 @@ function stressBarColor(value: number): string {
 }
 
 function fmtCurrency(n: number): string {
-  return '$' + Math.round(n).toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 function fmtAge(age: number): string {

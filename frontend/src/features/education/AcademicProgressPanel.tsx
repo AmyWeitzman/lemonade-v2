@@ -172,7 +172,7 @@ export default function AcademicProgressPanel({
           </Tooltip>
           {scholarshipBalance > 0 && (
             <Typography variant="caption" color="success.main" display="block" sx={{ mt: 0.25, fontSize: '0.72rem' }}>
-              🏆 Scholarship balance: ${scholarshipBalance.toLocaleString()}
+               🏆 Scholarship balance: {scholarshipBalance.toLocaleString('en-US', { style: 'currency', currency: 'USD' })}
             </Typography>
           )}
         </Box>

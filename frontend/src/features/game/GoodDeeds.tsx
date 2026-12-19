@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
 import { useDispatch } from 'react-redux';
 import api from '../../lib/api';
+import { formatCost } from '../../lib/money';
 import { setPlayerStats } from '../auth/authSlice';
 import { financialCushionKey } from '../finances/useFinancialCushion';
 import { setGameState } from './gameSlice';
@@ -86,7 +87,7 @@ export default function GoodDeeds({ gameSessionId, playerId }: { gameSessionId: 
       const delta = result.lemonsEarned ?? result.lemonDelta ?? 0;
       if ('cardId' in choice) setToast(delta > 0 ? { message: `Good deed complete! You earned ${lemons(delta)}.`, severity: 'success' }
         : { message: delta < 0 ? `Deed declined. You lost ${lemons(-delta)}.` : 'Deed declined. You had no lemons to lose.', severity: 'info' });
-      for (const key of [['playerLiveStats', playerId], ['finances', playerId], ['timeBlocks', playerId], ['cartValidation'],
+      for (const key of [['playerLiveStats', playerId], ['finances', playerId], ['timeBlocks', playerId], ['timeBlockHistory', playerId], ['cartValidation'],
         ['pitcher', gameSessionId], financialCushionKey(playerId)]) {
         void client.invalidateQueries({ queryKey: key });
       }
@@ -115,7 +116,7 @@ export default function GoodDeeds({ gameSessionId, playerId }: { gameSessionId: 
                   <Button fullWidth variant="outlined" disabled={choose.isPending || !!option.unavailableReason}
                     sx={{ justifyContent: 'flex-start', textAlign: 'left' }}
                     onClick={() => choose.mutate({ cardId: active.id, accepted: true, optionIndex: option.index })}>
-                    {option.description}{option.cost > 0 ? ` ($${option.cost.toLocaleString()})` : ''}
+                     {option.description}{option.cost > 0 ? ` (${formatCost(option.cost)})` : ''}
                     {option.timeBlocks > 0 ? ` · ${option.timeBlocks} time ${option.timeBlocks === 1 ? 'block' : 'blocks'}` : ''}
                   </Button>
                   {option.unavailableReason && <Typography variant="caption" color="text.secondary">{option.unavailableReason}</Typography>}

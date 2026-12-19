@@ -348,7 +348,7 @@ router.post(
       // Affordability: buying a home is paid in full from cash (no mortgages).
       // If selling the current home still isn't enough, the player must take a loan.
       if (!housing.isRental) {
-        const price = housing.purchasePrice ?? 0;
+        const price = Math.round(housing.purchasePrice ?? 0);
         let proceeds = 0;
         if (currentOwnership && !currentOwnership.isRental) {
           proceeds = calculateMarketValue(

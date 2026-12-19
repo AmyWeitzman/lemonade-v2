@@ -6,6 +6,7 @@ import type {
   SocketData,
 } from '../socket/events';
 import { prisma } from './prisma';
+import { moneyText } from './moneyText';
 import { Prisma } from '@prisma/client';
 import { YEAR_OPENING_PENDING } from './yearOpening';
 import { finishPendingYearOpening } from './openingCards';
@@ -336,7 +337,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
       await sendNotification(player.id, {
         type: 'warning', category: 'family', title: 'Divorce finalized', persistent: true,
         actionRequired: divorce.vehicleReview || impact.afterCareBlocks > 0,
-        message: `Your spouse is no longer part of your household. After the settlement: $${settlement.playerMoney.toLocaleString()} cash, $${settlement.playerRetirementSavings.toLocaleString()} retirement savings, and $${settlement.playerLoanBalance.toLocaleString()} debt. ` +
+        message: `Your spouse is no longer part of your household. After the settlement: $${moneyText(settlement.playerMoney)} cash, $${moneyText(settlement.playerRetirementSavings)} retirement savings, and $${moneyText(settlement.playerLoanBalance)} debt. ` +
           `With your current plan, childcare costs $${impact.annualChildcareAtCurrentPlan.toLocaleString()} and uses ${impact.afterCareBlocks} blocks (previously ${impact.beforeCareBlocks} for the same child ages). ` +
           (impact.annualChildcareToKeepCareTime === null ? '' : `The cheapest plan that restores that care time costs $${impact.annualChildcareToKeepCareTime.toLocaleString()} per year. `) +
           `Review your childcare and housing${divorce.vehicleReview ? ', and arrange transportation that fits your family' : ''}.`,
@@ -1237,7 +1238,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
           type: 'success',
           category: 'year',
           title: 'Pension Payment Received',
-          message: `You received $${pensionIncome.toLocaleString()} in pension income this year.`,
+          message: `You received $${moneyText(pensionIncome)} in pension income this year.`,
         },
         io,
       );
@@ -1251,7 +1252,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
           type: 'success',
           category: 'year',
           title: "Spouse's Pension Payment Received",
-          message: `Your spouse received $${spousePensionIncome.toLocaleString()} in pension income this year.`,
+          message: `Your spouse received $${moneyText(spousePensionIncome)} in pension income this year.`,
         },
         io,
       );
@@ -1265,7 +1266,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
           type: 'info',
           category: 'job',
           title: 'Internship Pay Reduction Applied',
-          message: `Your job pay was reduced by $${internshipPayDeduction.toLocaleString()} (25%) this year due to your internship.`,
+          message: `Your job pay was reduced by $${moneyText(internshipPayDeduction)} (25%) this year due to your internship.`,
         },
         io,
       );

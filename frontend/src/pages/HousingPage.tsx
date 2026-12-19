@@ -13,7 +13,6 @@ import {
   DialogActions, Snackbar, Badge, Paper,
 } from '@mui/material';
 import CompareArrowsIcon from '@mui/icons-material/CompareArrows';
-import HomeIcon from '@mui/icons-material/Home';
 import TrendingUpIcon from '@mui/icons-material/TrendingUp';
 import { useDispatch, useSelector } from 'react-redux';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -30,6 +29,7 @@ import CompareModal from '../features/housing/CompareModal';
 import ImprovementsModal from '../features/housing/ImprovementsModal';
 import type { HousingItem, HousingOwnership, HomeImprovement } from '../features/housing/types';
 import api from '../lib/api';
+import GameEmoji from '../components/GameEmoji';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -418,7 +418,7 @@ export default function HousingPage() {
       <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 2 }}>
         <Box>
           <Typography variant="h5" fontWeight={700}>
-            🏠 Home Sour Home
+             <GameEmoji emoji="🏠" /> Home Sour Home
           </Typography>
           <Typography variant="body2" color="text.secondary">
             Find your perfect home — sorted by cost (low to high)
@@ -449,7 +449,7 @@ export default function HousingPage() {
         >
           <Stack direction="row" alignItems="center" justifyContent="space-between" flexWrap="wrap" gap={1}>
             <Stack direction="row" alignItems="center" spacing={1}>
-              <HomeIcon color="success" />
+               <GameEmoji emoji="🏠" />
               <Box>
                 <Typography variant="subtitle2" fontWeight={700}>
                   {currentOwnership.housing?.name ?? 'Current Home'}

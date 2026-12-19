@@ -1,7 +1,7 @@
 /**
  * Required actions for a player this year — things they MUST do before the year
  * can end (get housing once they've aged out of / can't use their parents', get
- * transportation in year 1). The Actions page reserves the time blocks these
+ * transportation when they have none). The Actions page reserves the time blocks these
  * need so a player can never spend their last blocks elsewhere and get stuck.
  */
 import { GET_HOUSING_ACTION, GET_TRANSPORT_ACTION } from './acquisitionActions';
@@ -64,9 +64,7 @@ export function getRequiredActions(input: RequiredActionsInput): RequiredAction[
     });
   }
 
-  // Missing transportation is a first-year requirement. An existing vehicle
-  // that no longer fits the household is a requirement in any year.
-  if (input.currentYear === 0 && !input.hasVehicle) {
+  if (!input.hasVehicle) {
     required.push({
       actionName: GET_TRANSPORT_ACTION,
       blocks: GET_TRANSPORT_BLOCKS,

@@ -29,7 +29,7 @@ function typeLabel(type: string): string {
 }
 
 function fmtMoney(n: number): string {
-  return '$' + n.toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 0 });
 }
 
 /** Time blocks needed per year based on program type and studiousness level (0-100) */

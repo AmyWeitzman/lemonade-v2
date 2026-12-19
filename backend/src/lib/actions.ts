@@ -8,6 +8,7 @@
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface ActionRequirements {
+  eligibleProgramNames?: string[];
   skills?: Record<string, number>;
   traits?: Record<string, number>;
   health?: number;
@@ -81,6 +82,25 @@ export interface ActionRow {
   discounts: unknown;
 }
 
+/** Action prices advance on the session clock, not when another game rolls over. */
+export function priceActionForYear(action: ActionRow, year: number): ActionRow {
+  const price = (value: number) => {
+    for (let step = 0; step < Math.floor(year / 3); step++) value = Math.round(value * 11 / 10);
+    return Math.round(value);
+  };
+  const input = action.userInput as ActionUserInput | null;
+  const discounts = (action.discounts ?? {}) as ActionDiscounts;
+  return { ...action, cost: price(action.cost), baseCost: action.baseCost == null ? null : price(action.baseCost),
+    userInput: input?.options ? { ...input, options: input.options.map((option) => option.cost === undefined ? option : { ...option, cost: price(option.cost) }) } : input,
+    discounts: { ...discounts,
+      ...(discounts.seniorCost === undefined ? {} : { seniorCost: price(discounts.seniorCost) }),
+      ...(discounts.hasInsurance ? { hasInsurance: { ...discounts.hasInsurance, cost: price(discounts.hasInsurance.cost) } } : {}),
+      ...(discounts.hasBike ? { hasBike: { ...discounts.hasBike, cost: price(discounts.hasBike.cost) } } : {}),
+      ...(discounts.jobDiscounts ? { jobDiscounts: Object.fromEntries(Object.entries(discounts.jobDiscounts).map(([job, cost]) => [job, price(cost)])) } : {}),
+    },
+  };
+}
+
 export interface PlayerForEligibility {
   age: number;
   health: number;
@@ -91,7 +111,7 @@ export interface PlayerForEligibility {
   isRetired: boolean;
   location: string;
   // Relations
-  educations: Array<{ isActive: boolean; graduated: boolean; programType: string }>;
+  educations: Array<{ isActive: boolean; graduated: boolean; programType: string; programName?: string }>;
   housingOwnerships: Array<{
     endAge: number | null;
     housingName: string;
@@ -314,6 +334,11 @@ export function checkActionEligibility(
     }
   }
 
+  if (reqs.eligibleProgramNames?.length && !player.educations.some((e) =>
+    e.isActive && !e.graduated && reqs.eligibleProgramNames!.includes(e.programName ?? ''))) {
+    reasons.push(`Requires active enrollment in: ${reqs.eligibleProgramNames.join(', ')}`);
+  }
+
   // Requires currently owning one of a specific set of homes (e.g. a suburb house
   // large enough for a pool/remodel), based on the player's active housing.
   if (reqs.eligibleHousingNames && reqs.eligibleHousingNames.length > 0) {
@@ -505,7 +530,7 @@ export function calculateActionCost(input: CostInput): number {
       totalCost = baseCostPerUnit;
   }
 
-  return Math.max(0, totalCost);
+  return Math.max(0, action.costFormula === 'percent_of_home_value' ? totalCost : Math.round(totalCost));
 }
 
 // ─── ActionHistory helpers ────────────────────────────────────────────────────

@@ -67,7 +67,7 @@ const CATEGORY_COLORS: Record<string, { bg: string; text: string }> = {
   'wellness':            { bg: '#e0f7fa', text: '#006064' },
 };
 
-const CATEGORY_ICONS: Record<string, string> = {
+export const CATEGORY_ICONS: Record<string, string> = {
   'mental-health':      '🧠',
   'physical-health':    '❤️',
   'social-connections': '🤝',
@@ -83,7 +83,10 @@ const CATEGORY_ICONS: Record<string, string> = {
   'community':          '🏘️',
   'skill-trait':        '⚙️',
   'skill-development':  '📈',
-  'other':              '•',
+  'other':              '🔹',
+  'actor-career':       '🎬',
+  'musician-career':    '🎵',
+  'author-career':      '✍️',
   'fitness':            '💪',
   'social':             '👥',
   'creative':           '🎨',
@@ -104,7 +107,7 @@ function categoryLabel(cat: string): string {
   return icon ? `${icon} ${label}` : label;
 }
 
-function fmt(n: number) { return '$' + n.toLocaleString(); }
+import { formatCost as fmt } from '../../lib/money';
 
 // Split camelCase substrings in a sentence: physicalAbility → physical ability
 const humanizeText = (s: string) =>
@@ -525,7 +528,7 @@ export default function ActionCard({
             {userInput?.options?.map((o) => <MenuItem key={o.value} value={o.value}>{o.label}</MenuItem>)}
           </Select>
         </FormControl>}
-        {selectedOption?.cost !== undefined && <Typography variant="caption">Cost: ${selectedOption.cost.toLocaleString()}</Typography>}
+        {selectedOption?.cost !== undefined && <Typography variant="caption">Cost: {fmt(selectedOption.cost)}</Typography>}
       </Box>}
       {isVariable && <Slider aria-label="Total time blocks" value={totalBlocks} min={minBlocks} max={maxBlocks}
         step={increment} onChange={handleTotalChange} size="small" valueLabelDisplay="auto" />}

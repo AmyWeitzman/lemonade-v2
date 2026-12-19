@@ -1,0 +1,3 @@
+# Local playability
+
+After gameplay changes, leave the local game ready to test. Apply pending migrations to the configured development database without resetting saves, regenerate Prisma Client when the schema changes, and build the affected packages. Test against the user's existing servers. Do not stop, restart, or start a replacement server unless the user explicitly asks; if changes need a manual restart or a server is down, tell the user which command to run in their existing terminal. Verify the backend health endpoint and local frontend when available, and report anything you could not verify.

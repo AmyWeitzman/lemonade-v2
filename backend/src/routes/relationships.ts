@@ -13,6 +13,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
+import type { Prisma } from '@prisma/client';
 import { authorize } from '../middleware/authorize';
 import { validatePlayerAlive } from '../middleware/validatePlayerAlive';
 import { getIO } from '../socket';
@@ -34,9 +35,16 @@ import {
   type DatingCandidate,
 } from '../lib/relationships';
 import { rollDie } from '../lib/probability';
-import { addLemons } from '../lib/pitcher';
+import { adjustPitcherLemons } from '../lib/pitcher';
+import { ActionTimeConflict, recordStandaloneActionTime } from '../lib/standaloneActionTime';
 
 const router = Router();
+
+async function recordDatingTime(tx: Prisma.TransactionClient, playerId: string, gameSessionId: string, blocks: number, lemons: number, expectedUpdate: Date) {
+  await recordStandaloneActionTime(tx, { playerId, actionName: 'Find Love', blocks, lemons, expectedUpdate, requiresSingle: true });
+  await tx.player.update({ where: { id: playerId }, data: { totalLemonsEarned: { increment: lemons } } });
+  return adjustPitcherLemons(tx, gameSessionId, playerId, lemons);
+}
 
 // ─── Validation Schemas ───────────────────────────────────────────────────────
 
@@ -825,17 +833,7 @@ router.post(
     try {
       // ── No candidate selected: pass ──────────────────────────────────────
       if (!candidate) {
-        // Add 1 lemon to pitcher
-        await addLemons(gameSessionId, player.id, 1);
-
-        const session = await prisma.gameSession.findUnique({
-          where: { id: gameSessionId },
-          select: {
-            pitcherCurrentLemons: true,
-            pitcherYearlyGoal: true,
-            pitcherContributionsByPlayer: true,
-          },
-        });
+        const session = await prisma.$transaction((tx) => recordDatingTime(tx, player.id, gameSessionId, 2, 1, player.updatedAt));
 
         getIO()
           .to(`game:${gameSessionId}`)
@@ -919,7 +917,8 @@ router.post(
         playerOriginalLoans: (await prisma.loan.aggregate({ where: { playerId: player.id, owner: 'player' }, _sum: { currentBalance: true } }))._sum.currentBalance ?? 0,
       };
 
-      await prisma.$transaction(async (tx) => {
+      const session = await prisma.$transaction(async (tx) => {
+        const pitcher = await recordDatingTime(tx, player.id, gameSessionId, 6, 3, player.updatedAt);
         // Update player finances and marital status
         await tx.player.update({
           where: { id: player.id },
@@ -967,18 +966,7 @@ router.post(
             familyActionHistory: [],
           },
         });
-      });
-
-      // Add 3 lemons to pitcher
-      await addLemons(gameSessionId, player.id, 3);
-
-      const session = await prisma.gameSession.findUnique({
-        where: { id: gameSessionId },
-        select: {
-          pitcherCurrentLemons: true,
-          pitcherYearlyGoal: true,
-          pitcherContributionsByPlayer: true,
-        },
+        return pitcher;
       });
 
       getIO()
@@ -1021,6 +1009,7 @@ router.post(
         spouseData: spouseRecord,
       });
     } catch (err) {
+      if (err instanceof ActionTimeConflict) { res.status(409).json({ error: err.message }); return; }
       console.error('[relationships/find-love/select]', err);
       res.status(500).json({ error: 'Internal server error' });
     }

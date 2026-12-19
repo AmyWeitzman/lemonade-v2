@@ -20,9 +20,7 @@ import type { LoanDetail } from './types';
 
 const HARVEST_ORANGE = '#FF7043';
 
-function fmt(n: number): string {
-  return '$' + Math.round(n).toLocaleString();
-}
+import { formatMoney as fmt } from '../../lib/money';
 
 interface Props {
   loans: LoanDetail[];

@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { adjustPitcherLemons } from './pitcher';
 import { applyCardEffects, broadcastCardDraw, pickOpeningCards, type CardEffects, type CardEffectTarget, type CardEligibilityPlayer, type CardRow } from './cards';
 import { prisma } from './prisma';
+import { moneyText } from './moneyText';
 import { openingCardId, YEAR_OPENING, YEAR_OPENING_PENDING } from './yearOpening';
 
 const include = {
@@ -59,7 +60,7 @@ export function resolveOpeningEffect(card: CardRow, player: CardPlayer, before: 
     if (delta) consequences.push(`${label} ${delta > 0 ? 'increased' : 'decreased'} by ${Math.abs(delta)}${percent ? '%' : Math.abs(delta) === 1 ? ' point' : ' points'}.`);
   };
   const money = after.money - before.money;
-  if (money) consequences.push(`You ${money > 0 ? 'received' : 'paid'} $${Math.abs(money).toLocaleString('en-US')}.`);
+  if (money) consequences.push(`You ${money > 0 ? 'received' : 'paid'} $${moneyText(Math.abs(money))}.`);
   if (lemons) consequences.push(`You gained ${lemons} ${lemons === 1 ? 'lemon' : 'lemons'}.`);
   if (timeBlocksLost) consequences.push(`You lost ${timeBlocksLost} activity time ${timeBlocksLost === 1 ? 'block' : 'blocks'}.`);
   change('Health', after.health - before.health);

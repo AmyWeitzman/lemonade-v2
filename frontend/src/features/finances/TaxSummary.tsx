@@ -12,9 +12,7 @@ import type { ExpenseBreakdown } from './types';
 
 const HARVEST_GOLD = '#F5A623';
 
-function fmt(n: number): string {
-  return '$' + Math.round(n).toLocaleString();
-}
+import { formatMoney as fmt } from '../../lib/money';
 
 function pct(n: number): string {
   return (n * 100).toFixed(1) + '%';

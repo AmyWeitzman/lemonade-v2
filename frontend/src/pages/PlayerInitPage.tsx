@@ -76,7 +76,7 @@ function barColor(v: number) {
 }
 
 function fmt(n: number) {
-  return '$' + n.toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 // ─── StatBar ──────────────────────────────────────────────────────────────────

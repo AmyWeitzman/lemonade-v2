@@ -136,7 +136,7 @@ export function resolveGetHousing(params: {
   // Buying a non-rental home is paid in full from cash (no mortgages). If the
   // player can't cover it even after selling their current home, they must take
   // a loan first (design: "can't go negative — get a loan").
-  const purchasePrice = housing.isRental ? 0 : housing.purchasePrice ?? 0;
+  const purchasePrice = housing.isRental ? 0 : Math.round(housing.purchasePrice ?? 0);
   if (purchasePrice > 0 && player.money + saleProceeds < purchasePrice) {
     const shortfall = purchasePrice - saleProceeds - player.money;
     return {
@@ -168,7 +168,7 @@ export function resolveGetTransportation(params: {
 
   // Public transit is billed annually, not purchased
   const purchasePrice =
-    vehicle.type === 'public_transit' ? 0 : vehicle.purchasePrice ?? 0;
+    vehicle.type === 'public_transit' ? 0 : Math.round(vehicle.purchasePrice ?? 0);
   if (purchasePrice > 0 && player.money < purchasePrice) {
     return {
       error: `You can't afford ${vehicle.name} — it costs ${money(purchasePrice)} and you have ${money(player.money)}.`,

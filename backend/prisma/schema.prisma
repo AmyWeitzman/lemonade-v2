@@ -166,6 +166,7 @@ model Player {
   vehicleOwnerships  VehicleOwnership[]
   retirementHistory  RetirementTransaction[]
   actionHistory      ActionHistory[]
+  yearlyTimeAllocations YearlyTimeAllocation[]
   notifications      Notification[]
   messages           Message[]
   cardEvents         CardEvent[]
@@ -395,10 +396,21 @@ model ActionHistory {
   ptoBlocks Int @default(0)
   unpaidBlocks Int @default(0)
   schoolBreakBlocks Int @default(0)
+  familyTimeBlocks Int @default(0)
   lemonsEarned   Int   @default(0)
 
   @@unique([playerId, actionId, year])
   @@map("action_history")
+}
+
+model YearlyTimeAllocation {
+  playerId String
+  player   Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  year     Int
+  items    Json
+
+  @@id([playerId, year])
+  @@map("yearly_time_allocations")
 }
 
 // ─── Card Events ──────────────────────────────────────────────────────────────

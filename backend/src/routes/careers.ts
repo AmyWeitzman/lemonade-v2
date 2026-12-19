@@ -16,6 +16,8 @@ import { authorize } from '../middleware/authorize';
 import { validatePlayerAlive } from '../middleware/validatePlayerAlive';
 import { getIO } from '../socket';
 import { sendNotification } from '../lib/yearCycle';
+import { moneyText } from '../lib/moneyText';
+import { ActionTimeConflict, recordStandaloneActionTime } from '../lib/standaloneActionTime';
 import {
   WritingProgress,
   ActingProgress,
@@ -118,6 +120,10 @@ router.post(
           const blocks = timeBlocksUsed ?? 1;
           const { progress: updated, bookComplete } = progressWritingCareer(progress, blocks);
           progress = updated;
+          await prisma.$transaction(async (tx) => {
+            await recordStandaloneActionTime(tx, { playerId: player.id, actionName: 'Write a Book', blocks, expectedUpdate: player.updatedAt });
+            await tx.player.update({ where: { id: player.id }, data: { writingProgress: progress as object } });
+          });
           responseData = {
             timeBlocksCompleted: progress.currentBook?.timeBlocksCompleted ?? 0,
             bookComplete,
@@ -170,7 +176,7 @@ router.post(
               type: 'success',
               category: 'career',
               title: 'Book Self-Published!',
-              message: `Your book has been self-published! You earned $${income.toLocaleString()} in income.`,
+              message: `Your book has been self-published! You earned $${moneyText(income)} in income.`,
             },
             getIO(),
           );
@@ -210,7 +216,7 @@ router.post(
                 type: 'success',
                 category: 'career',
                 title: 'Publisher Accepted Your Book!',
-                message: `Congratulations! A publisher accepted your manuscript. You earned $${income.toLocaleString()}.`,
+                message: `Congratulations! A publisher accepted your manuscript. You earned $${moneyText(income)}.`,
               },
               getIO(),
             );
@@ -239,14 +245,9 @@ router.post(
         }
       }
 
-      // Persist progress for write_book
-      await prisma.player.update({
-        where: { id: player.id },
-        data: { writingProgress: progress as object },
-      });
-
       res.json({ success: true, ...responseData, progress });
     } catch (err) {
+      if (err instanceof ActionTimeConflict) { res.status(409).json({ error: err.message }); return; }
       console.error('[careers/writing]', err);
       res.status(500).json({ error: 'Internal server error' });
     }
@@ -329,7 +330,7 @@ router.post(
             type: 'success',
             category: 'career',
             title: `Got the ${roleType.replace('_', ' ')} role!`,
-            message: `You landed the role! You earned $${auditionResult.netPayment.toLocaleString()}${auditionResult.agentFee > 0 ? ` (after $${auditionResult.agentFee.toLocaleString()} agent fee)` : ''}.`,
+            message: `You landed the role! You earned $${moneyText(auditionResult.netPayment)}${auditionResult.agentFee > 0 ? ` (after $${moneyText(auditionResult.agentFee)} agent fee)` : ''}.`,
           },
           getIO(),
         );
@@ -502,7 +503,7 @@ router.post(
           type: 'success',
           category: 'career',
           title: actionLabel,
-          message: `You earned $${income.toLocaleString()} from your music career.`,
+          message: `You earned $${moneyText(income)} from your music career.`,
         },
         getIO(),
       );

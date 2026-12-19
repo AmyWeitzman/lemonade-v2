@@ -40,7 +40,7 @@ const HARVEST = {
 };
 
 function fmt(n: number): string {
-  return '$' + Math.round(n).toLocaleString();
+  return '$' + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
 }
 
 // ─── Tab panel helper ─────────────────────────────────────────────────────────
