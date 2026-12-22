@@ -7,6 +7,8 @@
  * Requirements: Req 11, Req 44, Req 45, Req 46
  */
 
+import { hasCertification } from './certifications';
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface JobRequirements {
@@ -49,6 +51,7 @@ export interface PlayerForJobEligibility {
   skills: Record<string, number>;
   traits: Record<string, number>;
   certifications: unknown; // string[] stored as JSON
+  currentYear?: number;
   location: string;
   educations: Array<{
     programId: string;
@@ -58,9 +61,33 @@ export interface PlayerForJobEligibility {
   employments: Array<{
     isActive: boolean;
     yearsOfService: number;
+    endAge?: number | null;
+    continuingEducationBlocks?: number;
     job: { title: string };
   }>;
 }
+
+export function continuingEducationNeeded(job: { title: string; requirements: unknown }, player: Pick<PlayerForJobEligibility, 'age' | 'employments'>): number {
+  const requirements = job.requirements as JobRequirements | null;
+  if (!requirements?.educationIds?.length || requirements.education === 'none') return 0;
+  const history = player.employments.filter((entry) => entry.job.title === job.title);
+  if (history.some((entry) => entry.isActive)) return 0;
+  const latest = history.filter((entry) => entry.endAge != null).sort((a, b) => b.endAge! - a.endAge!)[0];
+  return latest ? Math.max(0, Math.min(20, 2 * Math.floor((player.age - latest.endAge!) / 2)) - (latest.continuingEducationBlocks ?? 0)) : 0;
+}
+
+export function startingSalary(job: { baseSalary: number; raiseSchedule: unknown }, graduationTypes: string[]): number {
+  const degreeLevels: Record<string, number> = { associates: 1, bachelors: 2, masters: 3, doctorate: 4, phd: 4 };
+  const bestLevel = Math.max(0, ...graduationTypes.map((type) => degreeLevels[type] ?? 0));
+  const byDegree = (job.raiseSchedule as { byDegree?: Record<string, number> } | null)?.byDegree ?? {};
+  return Math.max(job.baseSalary, ...Object.entries(byDegree).flatMap(([type, salary]) =>
+    degreeLevels[type] && degreeLevels[type] <= bestLevel && Number.isFinite(salary) ? [salary] : []));
+}
+
+export function jobOfferChance(easeOfGetting: number): number {
+  return ({ 1: 0.5, 2: 0.4, 3: 0.3, 4: 0.2, 5: 0.1 } as Record<number, number>)[easeOfGetting] ?? 1;
+}
+
 
 export interface EligibilityResult {
   eligible: boolean;
@@ -109,9 +136,9 @@ export function checkJobEligibility(
 
   // Certification requirements
   if (reqs.certifications && reqs.certifications.length > 0) {
-    const playerCerts = (player.certifications as string[]) ?? [];
     for (const cert of reqs.certifications) {
-      if (!playerCerts.includes(cert)) {
+      if (!hasCertification(player, cert.toLowerCase(), player.currentYear ?? 0) &&
+        !hasCertification(player, cert, player.currentYear ?? 0)) {
         reasons.push(`Certification required: ${cert}`);
       }
     }
@@ -121,7 +148,7 @@ export function checkJobEligibility(
   if (reqs.skills) {
     for (const [skill, req] of Object.entries(reqs.skills)) {
       const minVal = getMinRequired(req);
-      const playerVal = player.skills[skill] ?? 0;
+      const playerVal = player.skills[skill] ?? player.traits[skill] ?? 0;
       if (playerVal < minVal) {
         reasons.push(`${skill} skill must be >= ${minVal}% (you have ${playerVal.toFixed(0)}%)`);
       }
@@ -151,10 +178,9 @@ export function checkJobEligibility(
     let meetsAlternative = false;
     if (reqs.educationAlternative) {
       const { yearsExperience, jobTitle } = reqs.educationAlternative;
-      const relevantJob = player.employments.find(
-        (e) => e.job.title === jobTitle,
-      );
-      if (relevantJob && relevantJob.yearsOfService >= yearsExperience) {
+      const experience = player.employments.reduce((total, employment) =>
+        total + (employment.job.title === jobTitle ? employment.yearsOfService : 0), 0);
+      if (experience >= yearsExperience) {
         meetsAlternative = true;
       }
     }
@@ -170,6 +196,8 @@ export function checkJobEligibility(
     }
   }
 
+  const continuing = continuingEducationNeeded(job, player);
+  if (continuing) reasons.push(`Requires ${continuing} continuing education block(s) to return to this job`);
   return { eligible: reasons.length === 0, reasons };
 }
 

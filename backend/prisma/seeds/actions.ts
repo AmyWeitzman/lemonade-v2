@@ -394,9 +394,9 @@ export async function seedActions(prisma: PrismaClient) {
         "frequency": "unlimited",
         "requirements": {},
         "cost": 100,
-        "costFormula": "per_person_per_time_block",
-        "minTimeBlocks": 1,
-        "maxTimeBlocks": null,
+        "costFormula": "per_person",
+        "minTimeBlocks": 2,
+        "maxTimeBlocks": 2,
         "seniorDiscount": false,
         "effects": {
             "stressPerTrip": -5,

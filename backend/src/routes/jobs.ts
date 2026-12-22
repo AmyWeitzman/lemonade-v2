@@ -21,11 +21,14 @@ import {
   checkJobEligibility,
   checkBikeRestriction,
   calculateProjectedIncomeAfterJobChange,
-  getJobBenefits,
+getJobBenefits,
+  startingSalary,
+  jobOfferChance,
   JobRow,
   PlayerForJobEligibility,
 } from '../lib/jobs';
 import { resetPTOOnJobChange } from '../lib/pto';
+import { ActionTimeConflict, recordStandaloneActionTime } from '../lib/standaloneActionTime';
 import { autoGrantFromJob } from '../lib/certifications';
 import { Prisma } from '@prisma/client';
 
@@ -39,6 +42,7 @@ async function fetchFullPlayer(userId: string, gameSessionId: string) {
   return prisma.player.findUnique({
     where: { userId_gameSessionId: { userId, gameSessionId } },
     include: {
+      gameSession: { select: { currentYear: true } },
       educations: { include: { program: true } },
       employments: { include: { job: true } },
       vehicleOwnerships: { include: { vehicle: true } },
@@ -53,6 +57,7 @@ function buildEligibilityPlayer(player: FullPlayer): PlayerForJobEligibility {
     skills: player.skills as Record<string, number>,
     traits: player.traits as Record<string, number>,
     certifications: player.certifications,
+    currentYear: player.gameSession.currentYear,
     location: player.location,
     educations: player.educations.map((e) => ({
       programId: e.programId,
@@ -62,6 +67,8 @@ function buildEligibilityPlayer(player: FullPlayer): PlayerForJobEligibility {
     employments: player.employments.map((e) => ({
       isActive: e.isActive,
       yearsOfService: e.yearsOfService,
+      endAge: e.endAge,
+      continuingEducationBlocks: e.continuingEducationBlocks,
       job: { title: e.job.title },
     })),
   };
@@ -99,6 +106,7 @@ const applyJobSchema = z.object({
   gameSessionId: z.string().min(1),
   partTime: z.boolean().optional().default(false),
   summerOnly: z.boolean().optional(),
+  fromActions: z.boolean().optional(),
 });
 
 const quitJobSchema = z.object({
@@ -452,7 +460,7 @@ router.post(
       return;
     }
 
-    const { gameSessionId, partTime, summerOnly } = result.data;
+    const { gameSessionId, partTime, summerOnly, fromActions } = result.data;
 
     try {
       const player = await fetchFullPlayer(req.user!.userId, gameSessionId);
@@ -478,7 +486,7 @@ router.post(
       );
       if (existingEmployment) {
         // Allow FT→PT switch at the same job — reset PTO
-        if (partTime && !existingEmployment.isPartTime && job.partTime) {
+        if (!fromActions && partTime && !existingEmployment.isPartTime && job.partTime) {
           await prisma.employment.update({
             where: { id: existingEmployment.id },
             data: {
@@ -546,11 +554,12 @@ router.post(
         return;
       }
       const prevSalary = currentTotalSalary(player);
+      const salary = startingSalary(job, player.educations.filter((edu) => edu.graduated).map((edu) => edu.program.type));
       const newProjectedIncome = seasonal
-        ? player.projectedIncome + annualEmploymentPay(job.baseSalary, partTime, true)
+        ? player.projectedIncome + annualEmploymentPay(salary, partTime, true)
         : calculateProjectedIncomeAfterJobChange(
         prevSalary,
-        job.baseSalary,
+        salary,
         partTime,
       );
 
@@ -571,12 +580,31 @@ router.post(
         }
       }
 
+      const currentJobUnits = player.employments
+        .filter((emp) => emp.isActive && !employmentsToDeactivate.includes(emp.id))
+        .reduce((total, emp) => total + (emp.isSeasonal || emp.isPartTime ? 1 : 2), 0);
+      const newJobUnits = seasonal || partTime ? 1 : 2;
+      if (currentJobUnits + newJobUnits > 6) {
+        res.status(400).json({ error: 'You can only work the equivalent of three full-time jobs.' });
+        return;
+      }
+
+      if (Math.random() >= jobOfferChance(job.easeOfGetting)) {
+        await prisma.$transaction(async (tx) => {
+          await recordStandaloneActionTime(tx, { playerId: player.id, actionName: 'Find a Job', blocks: 2, expectedUpdate: player.updatedAt });
+          await tx.player.update({ where: { id: player.id }, data: { stress: Math.min(100, player.stress + 15) } });
+        });
+        res.status(200).json({ hired: false, message: 'The employer went with another candidate. You spent 2 time blocks.' });
+        return;
+      }
+
       // Resolve location for this employment
       const chosenLocation =
         job.location === 'both' ? player.location : job.location;
 
       // Persist in transaction
       const newEmployment = await prisma.$transaction(async (tx) => {
+        await recordStandaloneActionTime(tx, { playerId: player.id, actionName: 'Find a Job', blocks: 2, expectedUpdate: player.updatedAt });
         // Deactivate replaced jobs — reset PTO on job change
         for (const empId of employmentsToDeactivate) {
           await tx.employment.update({
@@ -597,7 +625,7 @@ router.post(
             playerId: player.id,
             jobId,
             startAge: player.age,
-            currentSalary: job.baseSalary,
+            currentSalary: salary,
             yearsOfService: 0,
             ptoRemaining: partTime || seasonal ? 0 : job.ptoTimeBlocks,
             unpaidTimeOffRemaining: seasonal ? 0 : 2,
@@ -613,7 +641,7 @@ router.post(
         // Update projected income
         await tx.player.update({
           where: { id: player.id },
-          data: { projectedIncome: newProjectedIncome },
+          data: { projectedIncome: newProjectedIncome, stress: Math.min(100, player.stress + 15) },
         });
 
         return created;
@@ -656,6 +684,10 @@ router.post(
         deactivatedCount: employmentsToDeactivate.length,
       });
     } catch (err) {
+      if (err instanceof ActionTimeConflict) {
+        res.status(409).json({ error: err.message });
+        return;
+      }
       console.error('[jobs/apply]', err);
       res.status(500).json({ error: 'Internal server error' });
     }

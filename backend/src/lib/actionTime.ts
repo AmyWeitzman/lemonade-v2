@@ -3,6 +3,10 @@ import type { ActionRequirements, ActionRow, PlayerForEligibility } from './acti
 export const MENTAL_HEALTH_DAY = 'Take a Mental Health Day';
 export const SCHOOL_YEAR_JOBS = new Set(['Teacher', 'Professor', 'Principal', 'Dean', 'School Counselor']);
 
+export function canTakeMentalHealthLeave(job: { isActive: boolean; isSeasonal?: boolean; job: { title: string } }): boolean {
+  return job.isActive && !job.isSeasonal && !SCHOOL_YEAR_JOBS.has(job.job.title);
+}
+
 export interface ActionBlockSplit {
   activityBlocks: number;
   ptoBlocks: number;
@@ -32,18 +36,21 @@ export function validateTimeOff(action: ActionRow, player: Pick<PlayerForEligibi
   const errors: string[] = [];
   const mentalHealthDay = action.name === MENTAL_HEALTH_DAY;
   if (!action.allowsPTO && (ptoBlocks || unpaidBlocks)) errors.push(`${action.name}: cannot use paid or unpaid leave`);
-  if (mentalHealthDay && (schoolBreakBlocks || activityBlocks)) errors.push(`${action.name}: use paid PTO or unpaid leave`);
+  if (mentalHealthDay && (schoolBreakBlocks || activityBlocks || ptoBlocks || !player.employments.some(canTakeMentalHealthLeave))) {
+    errors.push(`${action.name}: use unpaid leave from a scheduled job; PTO and school breaks do not qualify`);
+  }
   const reqs = (action.requirements ?? {}) as ActionRequirements;
   const exempt = player.isRetired || (!player.employments.some((e) => e.isActive) &&
     !player.educations.some((e) => e.isActive && !e.graduated));
   const required = reqs.ptoOrUnpaidTimeBlocks ?? (mentalHealthDay || reqs.hasPTOOrUnpaidTimeBlocks || reqs.hasPTODaysAvailable || action.requiresPTO ? action.minTimeBlocks : 0);
-  const qualifying = reqs.hasPTODaysAvailable ? ptoBlocks : ptoBlocks + unpaidBlocks + (mentalHealthDay ? 0 : schoolBreakBlocks);
+  const qualifying = mentalHealthDay ? unpaidBlocks : reqs.hasPTODaysAvailable ? ptoBlocks : ptoBlocks + unpaidBlocks + schoolBreakBlocks;
   if ((!exempt || mentalHealthDay) && qualifying < required) {
     errors.push(`${action.name}: requires ${required} time-off block${required === 1 ? '' : 's'}`);
   }
   if (total < action.minTimeBlocks || (action.maxTimeBlocks !== null && total > action.maxTimeBlocks)) {
     errors.push(`${action.name}: invalid number of time blocks`);
   }
+  if (action.timeBlockIncrement && total % action.timeBlockIncrement !== 0) errors.push(`${action.name}: use multiples of ${action.timeBlockIncrement} time blocks`);
   return errors;
 }
 

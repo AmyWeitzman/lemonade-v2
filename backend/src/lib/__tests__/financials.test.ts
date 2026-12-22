@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   shiftTaxBrackets,
   calculateTaxes,
+  applyCharityTaxCredit,
   DEFAULT_TAX_BRACKETS,
 } from '../financials';
 
@@ -316,6 +317,35 @@ describe('financials', () => {
       expect(year0.effectiveRate).toBeGreaterThan(year5.effectiveRate);
       expect(year5.effectiveRate).toBeGreaterThan(year10.effectiveRate);
       expect(year10.effectiveRate).toBeGreaterThan(year15.effectiveRate);
+    });
+  });
+
+  describe('applyCharityTaxCredit', () => {
+    it('reduces tax dollar-for-dollar up to $1,000 per year', () => {
+      expect(applyCharityTaxCredit(5000, 1)).toEqual({
+        taxBeforeCredit: 5000,
+        charityTaxCredit: 1,
+        taxes: 4999,
+      });
+      expect(applyCharityTaxCredit(5000, 1000)).toEqual({
+        taxBeforeCredit: 5000,
+        charityTaxCredit: 1000,
+        taxes: 4000,
+      });
+      expect(applyCharityTaxCredit(5000, 1500)).toEqual({
+        taxBeforeCredit: 5000,
+        charityTaxCredit: 1000,
+        taxes: 4000,
+      });
+    });
+
+    it('never reduces taxes below zero', () => {
+      expect(applyCharityTaxCredit(500, 1000)).toEqual({
+        taxBeforeCredit: 500,
+        charityTaxCredit: 500,
+        taxes: 0,
+      });
+      expect(applyCharityTaxCredit(0, 1000).taxes).toBe(0);
     });
   });
 });

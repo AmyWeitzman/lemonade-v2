@@ -42,6 +42,9 @@ export interface ExpenseBreakdown {
   spouseTuition: number;
   spouseCprRenewal: number;
   taxPrepFee: number;
+  taxBeforeCredit: number;
+  charityDonations: number;
+  charityTaxCredit: number;
   taxes: number;
   loanMinPayments: number;
 }

@@ -1,8 +1,11 @@
 import { prisma } from './prisma';
 import type { Prisma } from '@prisma/client';
 import { readGoodDeedResponses } from './goodDeeds';
-import { remainingActionTime, schoolBreakAllowance } from './actionTime';
+import { canTakeMentalHealthLeave, remainingActionTime, schoolBreakAllowance } from './actionTime';
 import { calculateTimeBlocks, type ChildcarePlan, type PlayerTimeBlockInput } from './timeBlocks';
+import { internshipWorkBlocks } from './internship';
+
+export const STAY_UP_LATE = 'Stay Up Late';
 
 type Employment = Omit<PlayerTimeBlockInput['employments'][number], 'chosenLocation'> & {
   chosenLocation?: string;
@@ -14,6 +17,7 @@ type Employment = Omit<PlayerTimeBlockInput['employments'][number], 'chosenLocat
 
 export interface BudgetPlayer {
   id: string;
+  didInternshipThisYear?: boolean;
   location: string;
   childcarePlan: string;
   spouse: unknown;
@@ -43,8 +47,13 @@ export async function getActionTimeBudget(player: BudgetPlayer & { gameSessionId
     ? (event.effectsApplied as { timeBlocksLost?: number })?.timeBlocksLost ?? 0 : 0), 0);
   const usedActivity = (_sum.activityBlocks ?? 0) + deedBlocks + openingBlocksLost;
   const usedBreak = _sum.schoolBreakBlocks ?? 0;
+  const lateNights = await db.actionHistory.findFirst({
+    where: { playerId: player.id, year, action: { name: STAY_UP_LATE } }, select: { count: true },
+  });
   const base = calculateTimeBlocks({
     ...player,
+    sleepBlocksLost: lateNights?.count ?? 0,
+    workBlocksFreed: player.didInternshipThisYear ? internshipWorkBlocks(active) : 0,
     playerHousingLocation: player.location,
     playerHousingType: player.housingOwnerships.find((h) => h.endAge === null)?.housing.type,
     childcarePlan: player.childcarePlan as ChildcarePlan,
@@ -66,6 +75,7 @@ export async function getActionTimeBudget(player: BudgetPlayer & { gameSessionId
     ...remainingActionTime(capacity, allowance, usedActivity, usedBreak),
     ptoBlocks: active.reduce((sum, e) => sum + e.ptoRemaining, 0),
     unpaidBlocks: active.reduce((sum, e) => sum + (e.isSeasonal ? 0 : e.unpaidTimeOffRemaining), 0),
+    mentalHealthLeaveBlocks: active.reduce((sum, e) => sum + (canTakeMentalHealthLeave(e) ? e.unpaidTimeOffRemaining : 0), 0),
     usedActivity, usedBreak, paidUsed, unpaidUsed,
     breakdown: { ...base, work: Math.max(0, base.work - unpaidUsed), activities: base.activities + Math.min(base.work, unpaidUsed) },
   };

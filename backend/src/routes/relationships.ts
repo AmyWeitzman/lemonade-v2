@@ -11,6 +11,8 @@
  */
 
 import { Router, Request, Response } from 'express';
+import { randomBytes } from 'node:crypto';
+import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import type { Prisma } from '@prisma/client';
@@ -224,6 +226,8 @@ router.post(
             communicationGained: 0,
             compassionGained: 0,
             patienceGained: 0,
+            divorceWarningDeadlineYear: null,
+            lastScoreLowFactors: [],
           },
         });
       });
@@ -358,11 +362,11 @@ router.post(
       const existingApp = await prisma.adoptionApplication.findFirst({
         where: {
           playerId: player.id,
-          status: { in: ['pending', 'available'] },
+          OR: [{ status: { in: ['pending', 'available', 'accepted'] } }, { appliedYear: session.currentYear }],
         },
       });
       if (existingApp) {
-        res.status(400).json({ error: 'You already have an active adoption application' });
+        res.status(400).json({ error: 'You already applied this year or have an active adoption application.' });
         return;
       }
 
@@ -389,15 +393,30 @@ router.post(
         playerAge: player.age,
         playerStress: player.stress,
       });
-
-      if (!eligibility.eligible) {
+      const household = await prisma.player.findUniqueOrThrow({ where: { id: player.id }, include: {
+        children: { where: { age: { lt: 18 } } }, loans: { where: { currentBalance: { gt: 0 } } },
+        housingOwnerships: { where: { endAge: null }, include: { housing: true }, take: 1 },
+      } });
+      const kids = household.children.length + 1;
+      const people = 1 + Number(player.maritalStatus === 'married') + kids;
+      const home = household.housingOwnerships[0]?.housing;
+      const traits = player.traits as Record<string, number>;
+      const spouseSalary = player.maritalStatus === 'married' ? (player.spouse as { salary?: number } | null)?.salary ?? 0 : 0;
+      if (player.age < 21) eligibility.reasons.push('You must be at least 21.');
+      if (player.projectedIncome - player.unpaidLeavePayReduction + spouseSalary < 50_000 + 10_000 * people) eligibility.reasons.push('Your household income is below the adoption requirement.');
+      if (household.loans.length) eligibility.reasons.push('You must have no outstanding debt.');
+      if ((traits.goodWithKids ?? 0) < 50 || (traits.compassion ?? 0) < 60) eligibility.reasons.push('Requires 50 Good with Kids and 60 compassion.');
+      if (!home || people > home.maxOccupancy || (home.maxKids >= 0 && kids > home.maxKids)) eligibility.reasons.push('Your home must have room for the child.');
+      if (eligibility.reasons.length) {
         res.status(400).json({ error: 'Adoption requirements not met', reasons: eligibility.reasons });
         return;
       }
 
       const availableYear = calculateAdoptionAvailableYear(ageGroup as AdoptionAgeGroup, session.currentYear);
 
-      const application = await prisma.adoptionApplication.create({
+      const application = await prisma.$transaction(async (tx) => {
+        await recordStandaloneActionTime(tx, { playerId: player.id, actionName: 'Apply to Adopt Child', blocks: ageGroup === '0-2' ? 6 : 8, expectedUpdate: player.updatedAt });
+        return tx.adoptionApplication.create({
         data: {
           playerId: player.id,
           childAgeGroup: ageGroup,
@@ -405,6 +424,7 @@ router.post(
           appliedYear: session.currentYear,
           availableYear,
         },
+        });
       });
 
       // For age 3-9 and 10-17: available same year — finalize immediately
@@ -455,6 +475,7 @@ router.post(
         message: 'Application submitted. Child typically available within 6 years.',
       });
     } catch (err) {
+      if (err instanceof ActionTimeConflict) { res.status(409).json({ error: err.message }); return; }
       console.error('[relationships/adopt]', err);
       res.status(500).json({ error: 'Internal server error' });
     }
@@ -462,6 +483,19 @@ router.post(
 );
 
 // ─── POST /api/relationships/adopt/accept ────────────────────────────────────
+
+router.get('/adopt/available', authorize, async (req: Request, res: Response): Promise<void> => {
+  const input = z.object({ gameSessionId: z.string().min(1) }).safeParse(req.query);
+  if (!input.success) { res.status(400).json({ error: 'Game session required.' }); return; }
+  try {
+    const applications = await prisma.adoptionApplication.findMany({ where: { status: 'available', childAgeGroup: '0-2',
+      player: { userId: req.user!.userId, gameSessionId: input.data.gameSessionId, isAlive: true, yearComplete: false } }, select: { id: true } });
+    res.json({ applications });
+  } catch (error) {
+    console.error('[relationships/adopt/available]', error);
+    res.status(500).json({ error: 'Could not load available adoptions.' });
+  }
+});
 
 async function completeAdoption(applicationId: string, playerId: string, sessionId: string, year: number, childAge: number) {
   const completed = await prisma.$transaction(async (tx) => {
@@ -478,6 +512,7 @@ async function completeAdoption(applicationId: string, playerId: string, session
   if (reward) getIO().to(`game:${sessionId}`).emit('lemonAdded', {
     playerId, lemonsAdded: reward.lemons, totalLemons: reward.pitcher.pitcherCurrentLemons, pitcherGoal: reward.pitcher.pitcherYearlyGoal,
   });
+  if (reward) getIO().to(`game:${sessionId}`).except(`player:${playerId}`).emit('goodDeedOpportunity', { fromPlayerId: playerId, cardEventId: reward.opportunity.id });
   return { child, lemonsEarned: reward?.lemons ?? 0 };
 }
 
@@ -531,6 +566,19 @@ router.post(
         }
       }
 
+      if (application.childAgeGroup === '0-2') {
+        const accepted = await prisma.$transaction(async (tx) => {
+          const claim = await tx.player.updateMany({ where: { id: player.id, updatedAt: player.updatedAt, yearComplete: false },
+            data: { updatedAt: new Date(Math.max(Date.now(), player.updatedAt.getTime() + 1)) } });
+          if (!claim.count) return false;
+          const result = await tx.adoptionApplication.updateMany({ where: { id: application.id, playerId: player.id, status: 'available' },
+            data: { status: 'accepted', availableYear: session.currentYear + 1 } });
+          return result.count === 1;
+        });
+        if (!accepted) { res.status(409).json({ error: 'The application or player state changed.' }); return; }
+        res.status(201).json({ message: 'Adoption accepted. It will cost two activity blocks next year.' });
+        return;
+      }
       const childAge = generateChildAge(application.childAgeGroup as AdoptionAgeGroup);
 
       const completed = await completeAdoption(application.id, player.id, gameSessionId, session.currentYear, childAge);
@@ -549,9 +597,7 @@ router.post(
 
       res.status(201).json({
         ...completed,
-        message: application.childAgeGroup === '0-2'
-          ? 'Adoption accepted. Will be finalized next year.'
-          : 'Adoption finalized.',
+        message: 'Adoption finalized.',
       });
     } catch (err) {
       console.error('[relationships/adopt/accept]', err);
@@ -574,6 +620,7 @@ const findLoveCandidatesSchema = z.object({
     })
     .default({}),
 });
+const candidateTicketKey = randomBytes(32);
 
 router.post(
   '/find-love/candidates',
@@ -591,8 +638,8 @@ router.post(
 
     try {
       // Must be single
-      if (player.maritalStatus === 'married') {
-        res.status(400).json({ error: 'Player is already married' });
+      if (player.maritalStatus === 'married' || player.pendingMarriage) {
+        res.status(400).json({ error: 'You are already married or have a wedding scheduled.' });
         return;
       }
 
@@ -783,7 +830,9 @@ router.post(
         });
       }
 
-      res.json({ candidates });
+      const ticket = jwt.sign({ candidates, snapshot: player.updatedAt.toISOString() }, candidateTicketKey,
+        { subject: player.id, audience: 'find-love', expiresIn: '10m' });
+      res.json({ candidates, ticket });
     } catch (err) {
       console.error('[relationships/find-love/candidates]', err);
       res.status(500).json({ error: 'Internal server error' });
@@ -796,24 +845,7 @@ router.post(
 const findLoveSelectSchema = z.object({
   gameSessionId: z.string().min(1),
   candidateIndex: z.number().int().min(0).max(2).optional(),
-  candidate: z
-    .object({
-      index: z.number().int(),
-      age: z.number().int(),
-      jobId: z.string().optional(),
-      salary: z.number().optional(),
-      isRetired: z.boolean(),
-      educationLevel: z.enum(['none', 'high_school', 'associates', 'bachelors', 'masters', 'phd']),
-      educationInterest: z.string().optional(),
-      money: z.number(),
-      retirementSavings: z.number(),
-      loans: z.number(),
-      vehicleId: z.string().optional(),
-      housingId: z.string().optional(),
-      initialCompatibilityScore: z.number(),
-      matchesCriteria: z.array(z.string()),
-    })
-    .optional(),
+  ticket: z.string().min(1),
 });
 
 router.post(
@@ -827,10 +859,23 @@ router.post(
       return;
     }
 
-    const { gameSessionId, candidate } = result.data;
+    const { gameSessionId, candidateIndex, ticket } = result.data;
     const player = req.player!;
 
     try {
+      let issued: { candidates: DatingCandidate[]; snapshot: string };
+      try {
+        issued = jwt.verify(ticket, candidateTicketKey, { subject: player.id, audience: 'find-love', algorithms: ['HS256'] }) as typeof issued;
+      } catch {
+        res.status(409).json({ error: 'This dating search expired. Open a new search and try again.' });
+        return;
+      }
+      if (issued.snapshot !== player.updatedAt.toISOString() || player.pendingMarriage || player.maritalStatus === 'married') {
+        res.status(409).json({ error: 'Your relationship or game state changed. Open a new search and try again.' });
+        return;
+      }
+      const candidate = issued.candidates.find((entry) => entry.index === candidateIndex);
+      if (candidateIndex !== undefined && !candidate) { res.status(400).json({ error: 'Unknown candidate.' }); return; }
       // ── No candidate selected: pass ──────────────────────────────────────
       if (!candidate) {
         const session = await prisma.$transaction((tx) => recordDatingTime(tx, player.id, gameSessionId, 2, 1, player.updatedAt));
@@ -900,9 +945,9 @@ router.post(
         parentWeddingContribution,
       });
 
-      if (marriageResult.combinedMoney < 0) {
+      if (player.money < marriageResult.weddingCost) {
         res.status(400).json({
-          error: `Cannot afford wedding. Cost: ${marriageResult.weddingCost.toLocaleString()}, combined funds insufficient.`,
+          error: `Cannot afford wedding. Cost: $${marriageResult.weddingCost.toLocaleString()}.`,
         });
         return;
       }
@@ -919,51 +964,15 @@ router.post(
 
       const session = await prisma.$transaction(async (tx) => {
         const pitcher = await recordDatingTime(tx, player.id, gameSessionId, 6, 3, player.updatedAt);
-        // Update player finances and marital status
         await tx.player.update({
           where: { id: player.id },
           data: {
-            money: marriageResult.combinedMoney,
-            retirementSavings: marriageResult.combinedRetirementSavings,
-            maritalStatus: 'married',
-            spouse: spouseRecord as any,
-          },
-        });
-
-        // Add spouse loans
-        for (const loan of marriageResult.spouseLoansToAdd) {
-          await tx.loan.create({
-            data: {
-              playerId: player.id,
-              principal: loan.principal,
-              currentBalance: loan.currentBalance,
-              interestRate: loan.interestRate,
-              minimumPayment: loan.minimumPayment,
-              originAge: loan.originAge,
-              isJoint: false,
-              owner: 'spouse',
+            money: { decrement: marriageResult.weddingCost },
+            pendingMarriage: {
+              spouse: { ...spouseRecord, loans: spouseRecord.loans.map((loan) => ({ ...loan })) },
+              loans: marriageResult.spouseLoansToAdd.map((loan) => ({ ...loan })),
+              initialCompatibilityScore: candidate.initialCompatibilityScore,
             },
-          });
-        }
-
-        // Initialize or reset MarriageCompatibility
-        await tx.marriageCompatibility.upsert({
-          where: { playerId: player.id },
-          create: {
-            playerId: player.id,
-            currentScore: 0,
-            yearlyScores: {},
-            debtStressHistory: [],
-            familyActionHistory: [],
-            totalYearsMarried: 0,
-            communicationGained: 0,
-            compassionGained: 0,
-            patienceGained: 0,
-          },
-          update: {
-            currentScore: 0,
-            debtStressHistory: [],
-            familyActionHistory: [],
           },
         });
         return pitcher;
@@ -983,8 +992,8 @@ router.post(
         {
           type: 'success',
           category: 'family',
-          title: 'Congratulations on Your Marriage!',
-          message: `You found love and got married! Wedding cost: $${marriageResult.weddingCost.toLocaleString()}${isFirstMarriage && parentWeddingContribution > 0 ? ` (parents contributed $${parentWeddingContribution.toLocaleString()})` : ''}. +3 lemons earned.`,
+          title: 'Wedding Scheduled',
+          message: `You’ll get married next year. You paid $${marriageResult.weddingCost.toLocaleString()} and earned 3 lemons.`,
         },
         getIO(),
       );
@@ -992,8 +1001,7 @@ router.post(
       getIO().to(`game:${gameSessionId}`).emit('playerStateChanged', {
         playerId: player.id,
         changes: {
-          money: marriageResult.combinedMoney,
-          retirementSavings: marriageResult.combinedRetirementSavings,
+          money: player.money - marriageResult.weddingCost,
         },
       });
 
@@ -1003,10 +1011,8 @@ router.post(
         lemonsEarned: 3,
         weddingCost: marriageResult.weddingCost,
         parentContribution: isFirstMarriage ? parentWeddingContribution : 0,
-        combinedMoney: marriageResult.combinedMoney,
-        combinedRetirementSavings: marriageResult.combinedRetirementSavings,
-        spouseLoansAdded: marriageResult.spouseLoansToAdd.length,
-        spouseData: spouseRecord,
+        newMoney: player.money - marriageResult.weddingCost,
+        message: 'Wedding scheduled for next year.',
       });
     } catch (err) {
       if (err instanceof ActionTimeConflict) { res.status(409).json({ error: err.message }); return; }

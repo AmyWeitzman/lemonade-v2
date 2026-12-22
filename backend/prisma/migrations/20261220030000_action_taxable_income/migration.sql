@@ -1,0 +1,1 @@
+ALTER TABLE "action_history" ADD COLUMN "taxableIncome" DOUBLE PRECISION NOT NULL DEFAULT 0;

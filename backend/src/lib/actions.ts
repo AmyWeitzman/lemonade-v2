@@ -5,6 +5,8 @@
  * Requirements: Req 8, Req 22, Req 34
  */
 
+import { canTakeMentalHealthLeave, MENTAL_HEALTH_DAY } from './actionTime';
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface ActionRequirements {
@@ -182,12 +184,13 @@ function evaluateSalaryFormula(
     const lowerBound = formula.lowerBound as { a: number; b: number };
     const upperBound = formula.upperBound as { a: number; b: number };
     
-    // Calculate bounds: income = a * 10^(b * score)
-    const lowerIncome = lowerBound.a * Math.pow(10, lowerBound.b * actingScore);
-    const upperIncome = upperBound.a * Math.pow(10, upperBound.b * actingScore);
+    const lowerIncome = lowerBound.a * Math.pow(lowerBound.b, actingScore);
+    const upperIncome = upperBound.a * Math.pow(upperBound.b, actingScore);
     
     // Random between bounds
-    return Math.floor(Math.random() * (upperIncome - lowerIncome + 1)) + lowerIncome;
+    const min = Math.floor(Math.min(lowerIncome, upperIncome));
+    const max = Math.floor(Math.max(lowerIncome, upperIncome));
+    return min + Math.floor(Math.random() * (max - min + 1));
   }
   
   // Tier-based formulas (e.g., Release EP/Album)
@@ -198,11 +201,11 @@ function evaluateSalaryFormula(
     let totalScore = 0;
     if (inputs && Array.isArray(inputs)) {
       for (const skillName of inputs) {
-        totalScore += skills[skillName] ?? 0;
+        totalScore += skills[skillName] ?? traits[skillName] ?? 0;
       }
     } else if (formula.input && typeof formula.input === 'string') {
       // Single skill input (e.g., charisma for opening tour)
-      totalScore = skills[formula.input] ?? 0;
+      totalScore = skills[formula.input] ?? traits[formula.input] ?? 0;
     }
     
     // Find matching tier
@@ -303,6 +306,7 @@ export interface PlayerForEligibility {
   }>;
   employments: Array<{
     isActive: boolean;
+    isSeasonal?: boolean;
     job: { title: string };
     ptoRemaining: number;
     unpaidTimeOffRemaining: number;
@@ -509,18 +513,11 @@ export function checkActionEligibility(
   }
 
   // Eligible program types (e.g. must be actively enrolled in a bachelor's program)
-  if (reqs.eligibleProgramTypes && reqs.eligibleProgramTypes.length > 0) {
-    const hasEligibleProgram = player.educations.some(
-      (e) => e.isActive && !e.graduated && reqs.eligibleProgramTypes!.includes(e.programType),
-    );
-    if (!hasEligibleProgram) {
-      reasons.push(`Requires active enrollment in: ${reqs.eligibleProgramTypes.join(', ')}`);
-    }
-  }
-
-  if (reqs.eligibleProgramNames?.length && !player.educations.some((e) =>
-    e.isActive && !e.graduated && reqs.eligibleProgramNames!.includes(e.programName ?? ''))) {
-    reasons.push(`Requires active enrollment in: ${reqs.eligibleProgramNames.join(', ')}`);
+  const eligibleTypes = reqs.eligibleProgramTypes ?? [];
+  const eligibleNames = reqs.eligibleProgramNames ?? [];
+  if ((eligibleTypes.length || eligibleNames.length) && !player.educations.some((e) =>
+    e.isActive && !e.graduated && (eligibleTypes.includes(e.programType) || eligibleNames.includes(e.programName ?? '')))) {
+    reasons.push(`Requires active enrollment in: ${[...eligibleTypes, ...eligibleNames].join(', ')}`);
   }
 
   // Requires currently owning one of a specific set of homes (e.g. a suburb house
@@ -548,10 +545,11 @@ export function checkActionEligibility(
   if (reqs.hasPool === false && activeHasImprovement('pool')) {
     reasons.push('Already has a pool');
   }
-  if (reqs.hasSolarPanels === true && !activeHasImprovement('solarPanels')) {
+  const hasSolar = activeHasImprovement('solar_panels') || activeHasImprovement('solarPanels');
+  if (reqs.hasSolarPanels === true && !hasSolar) {
     reasons.push('Requires solar panels');
   }
-  if (reqs.hasSolarPanels === false && activeHasImprovement('solarPanels')) {
+  if (reqs.hasSolarPanels === false && hasSolar) {
     reasons.push('Already has solar panels');
   }
 
@@ -581,7 +579,11 @@ export function checkActionEligibility(
 
   // PTO / unpaid time blocks available
   // A player with no job and not in school is exempt — they have free time available.
-  if (reqs.hasPTOOrUnpaidTimeBlocks === true && (action.name === 'Take a Mental Health Day' || !isPtoExempt(player))) {
+  if (action.name === MENTAL_HEALTH_DAY) {
+    if (!player.employments.some((job) => canTakeMentalHealthLeave(job) && job.unpaidTimeOffRemaining > 0)) {
+      reasons.push('Requires unpaid leave from a scheduled job; school breaks do not qualify');
+    }
+  } else if (reqs.hasPTOOrUnpaidTimeBlocks === true && !isPtoExempt(player)) {
     const hasPTO = player.employments.some(
       (e) => e.isActive && (e.ptoRemaining > 0 || e.unpaidTimeOffRemaining > 0),
     );
@@ -609,8 +611,17 @@ export function checkActionEligibility(
   }
 
   // Other custom flags
+  const flags = player.playerFlags ?? {};
+  const careerRequirements = action.requirements as Record<string, unknown> | null;
+  for (const [key, label] of Object.entries({
+    hasUnpublishedBook: 'Requires an unpublished book',
+    writeABookTimeBlocksCompleted: 'Requires 20 writing blocks',
+    hasReleasedEPOrAlbum: 'Requires a released EP or album',
+    hasReleasedAlbum: 'Requires a released album',
+  })) {
+    if (careerRequirements?.[key] && !flags[key]) reasons.push(label);
+  }
   if (reqs.other && reqs.other.length > 0) {
-    const flags = player.playerFlags ?? {};
     for (const flag of reqs.other) {
       if (!flags[flag]) {
         reasons.push(`Requires: ${flag}`);
@@ -635,6 +646,8 @@ export interface CostInput {
   originalHomeValue?: number;
   /** Years the player has owned their current active home, for percent-of-home-value costs. */
   yearsOwned?: number;
+  /** Number of people in the household who qualify for age-based pricing. */
+  seniorCount?: number;
 }
 
 /**
@@ -650,36 +663,45 @@ export function calculateActionCost(input: CostInput): number {
 
   // Senior discount (age >= 65)
   const isSenior = playerAge >= 65;
-  let baseCostPerUnit = action.cost;
-
-  if (isSenior && action.seniorDiscount && discounts.seniorCost !== undefined) {
-    baseCostPerUnit = discounts.seniorCost;
-  }
+  let regularCostPerUnit = action.cost;
+  let seniorCostPerUnit = discounts.seniorCost ?? action.cost;
 
   // Job-specific free discount
   if (discounts.freeForJobs && discounts.freeForJobs.some((j) => playerJobTitles.includes(j))) {
-    baseCostPerUnit = 0;
+    regularCostPerUnit = 0;
+    seniorCostPerUnit = 0;
   }
 
   // Bike discount
   if (hasBike && discounts.hasBike !== undefined) {
-    baseCostPerUnit = discounts.hasBike.cost;
+    regularCostPerUnit = discounts.hasBike.cost;
+    seniorCostPerUnit = discounts.hasBike.cost;
   }
 
   // Insurance discount
   if (hasInsurance && discounts.hasInsurance !== undefined) {
-    baseCostPerUnit = discounts.hasInsurance.cost;
+    regularCostPerUnit = discounts.hasInsurance.cost;
+    seniorCostPerUnit = discounts.hasInsurance.cost;
   }
 
   // Job discounts map
   if (discounts.jobDiscounts) {
     for (const [jobTitle, discountedCost] of Object.entries(discounts.jobDiscounts)) {
       if (playerJobTitles.includes(jobTitle)) {
-        baseCostPerUnit = discountedCost;
+        regularCostPerUnit = discountedCost;
+        seniorCostPerUnit = discountedCost;
         break;
       }
     }
   }
+
+  const baseCostPerUnit = isSenior && action.seniorDiscount && discounts.seniorCost !== undefined
+    ? seniorCostPerUnit : regularCostPerUnit;
+  const seniorUnits = action.seniorDiscount && discounts.seniorCost !== undefined && input.seniorCount !== undefined
+    ? Math.min(Math.max(0, input.seniorCount), familySize) : 0;
+  const perPersonCost = seniorUnits > 0
+    ? (regularCostPerUnit * (familySize - seniorUnits) + seniorCostPerUnit * seniorUnits) / familySize
+    : baseCostPerUnit;
 
   // Apply cost formula
   let totalCost = 0;
@@ -688,17 +710,17 @@ export function calculateActionCost(input: CostInput): number {
       totalCost = baseCostPerUnit;
       break;
     case 'per_person':
-      totalCost = baseCostPerUnit * familySize;
+      totalCost = perPersonCost * familySize;
       break;
     case 'per_time_block':
       totalCost = baseCostPerUnit * timeBlocks;
       break;
     case 'per_person_per_time_block':
-      totalCost = baseCostPerUnit * familySize * timeBlocks;
+      totalCost = perPersonCost * familySize * timeBlocks;
       break;
     case 'base_plus_per_person_per_time_block': {
       const base = action.baseCost ?? 0;
-      totalCost = base + baseCostPerUnit * familySize * timeBlocks;
+      totalCost = base + perPersonCost * familySize * timeBlocks;
       break;
     }
     case 'percent_of_home_value': {
@@ -714,6 +736,8 @@ export function calculateActionCost(input: CostInput): number {
       totalCost = baseCostPerUnit;
   }
 
+  const surcharge = (action.effects as { tripSurcharge?: number } | null)?.tripSurcharge ?? 0;
+  totalCost += surcharge;
   return Math.max(0, action.costFormula === 'percent_of_home_value' ? totalCost : Math.round(totalCost));
 }
 

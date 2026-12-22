@@ -19,6 +19,7 @@ import { validatePlayerAlive } from '../middleware/validatePlayerAlive';
 import { getIO } from '../socket';
 import { sendNotification } from '../lib/yearCycle';
 import { prepareEducationChange } from '../lib/educationCheckout';
+import { ActionTimeConflict, recordStandaloneActionTime } from '../lib/standaloneActionTime';
 import {
   checkEduEligibility,
   isCCToBachelorsSameMajor,
@@ -341,7 +342,12 @@ router.post(
         return;
       }
       const { isShortcut, credits: startingCredits } = prepared;
-      const education = await prepared.apply(prisma);
+      const apply = prepared.apply;
+      const education = await prisma.$transaction(async (tx) => {
+        await recordStandaloneActionTime(tx, { playerId: player.id, actionName: 'Pursue Education', blocks: 1, expectedUpdate: player.updatedAt, checkFrequency: true });
+        await tx.player.update({ where: { id: player.id }, data: { stress: Math.min(100, player.stress + 15) } });
+        return apply(tx);
+      });
 
       // Notify player
       const shortcutNote = isShortcut
@@ -369,6 +375,7 @@ router.post(
         startingCredits,
       });
     } catch (err) {
+      if (err instanceof ActionTimeConflict) { res.status(409).json({ error: err.message }); return; }
       console.error('[education/enroll]', err);
       res.status(500).json({ error: 'Internal server error' });
     }
@@ -423,19 +430,15 @@ router.post(
 
       const awardAmount = checkScholarshipEligibility(playerSkills, playerTraits);
 
-      if (awardAmount === 0) {
-        // Don't reveal criteria — just say no award
-        res.json({ awarded: false, amount: 0 });
-        return;
-      }
-
       // Record scholarship (surplus rolls over until graduation)
       const updatedScholarships = [...scholarships, { year: currentYear, amount: awardAmount }];
 
-      await prisma.education.update({
-        where: { id: activeEdu.id },
-        data: { scholarships: updatedScholarships },
+      await prisma.$transaction(async (tx) => {
+        await recordStandaloneActionTime(tx, { playerId: player.id, actionName: 'Apply for Scholarships', blocks: 2, expectedUpdate: player.updatedAt, checkFrequency: true });
+        await tx.education.update({ where: { id: activeEdu.id }, data: { scholarships: updatedScholarships } });
+        await tx.player.update({ where: { id: player.id }, data: { stress: Math.min(100, player.stress + 5) } });
       });
+      if (awardAmount === 0) { res.json({ awarded: false, amount: 0 }); return; }
 
       await sendNotification(
         player.id,
@@ -450,6 +453,7 @@ router.post(
 
       res.json({ awarded: true, amount: awardAmount });
     } catch (err) {
+      if (err instanceof ActionTimeConflict) { res.status(409).json({ error: err.message }); return; }
       console.error('[education/scholarships]', err);
       res.status(500).json({ error: 'Internal server error' });
     }
@@ -504,7 +508,11 @@ router.post(
         return;
       }
       const { credits: newCredits, sameField } = prepared;
-      await prepared.apply(prisma);
+      const apply = prepared.apply;
+      await prisma.$transaction(async (tx) => {
+        await recordStandaloneActionTime(tx, { playerId: player.id, actionName: 'Change Major', blocks: 0, expectedUpdate: player.updatedAt });
+        await apply(tx);
+      });
 
       await sendNotification(
         player.id,
@@ -523,6 +531,7 @@ router.post(
         sameField,
       });
     } catch (err) {
+      if (err instanceof ActionTimeConflict) { res.status(409).json({ error: err.message }); return; }
       console.error('[education/change-major]', err);
       res.status(500).json({ error: 'Internal server error' });
     }
@@ -558,12 +567,9 @@ router.post(
       }
 
       // Mark as inactive (preserve credits for potential re-enrollment within 5 years)
-      await prisma.education.update({
-        where: { id: activeEdu.id },
-        data: {
-          isActive: false,
-          scholarships: [], // surplus scholarship money goes away on drop
-        },
+      await prisma.$transaction(async (tx) => {
+        await recordStandaloneActionTime(tx, { playerId: player.id, actionName: 'Drop Out of School', blocks: 0, expectedUpdate: player.updatedAt });
+        await tx.education.update({ where: { id: activeEdu.id }, data: { isActive: false, scholarships: [] } });
       });
 
       await sendNotification(
@@ -584,6 +590,7 @@ router.post(
 
       res.json({ success: true });
     } catch (err) {
+      if (err instanceof ActionTimeConflict) { res.status(409).json({ error: err.message }); return; }
       console.error('[education/drop]', err);
       res.status(500).json({ error: 'Internal server error' });
     }

@@ -7,8 +7,7 @@ import WorkIcon from '@mui/icons-material/Work';
 import SchoolIcon from '@mui/icons-material/School';
 import DirectionsCarIcon from '@mui/icons-material/DirectionsCar';
 import HouseIcon from '@mui/icons-material/House';
-import YardIcon from '@mui/icons-material/Yard';
-import LocalDrinkIcon from '@mui/icons-material/LocalDrink';
+import HandshakeIcon from '@mui/icons-material/Handshake';
 import MenuBookIcon from '@mui/icons-material/MenuBook';
 import PersonIcon from '@mui/icons-material/Person';
 import type { SvgIconComponent } from '@mui/icons-material';
@@ -28,14 +27,14 @@ export interface SecondaryNavItem {
 
 /** Primary page routes shown in main navigation */
 export const PRIMARY_NAV_ITEMS: NavItem[] = [
-  { label: 'Tending the Garden', subtext: 'Profile', path: '/', Icon: YardIcon },
+  { label: 'Tending the Garden', subtext: 'Profile', path: '/', Icon: PersonIcon },
   { label: 'Squeeze the Day', subtext: 'Actions', path: '/actions', Icon: CalendarMonthIcon },
   { label: 'Harvest', subtext: 'Finances', path: '/finances', Icon: AccountBalanceIcon },
   { label: 'Seeds to Trees', subtext: 'Jobs', path: '/jobs', Icon: WorkIcon },
   { label: 'Zest for Learning', subtext: 'Education', path: '/education', Icon: SchoolIcon },
   { label: "You Won't Get A 🍋", subtext: 'Transportation', path: '/transportation', Icon: DirectionsCarIcon },
   { label: 'Home Sour Home', subtext: 'Housing', path: '/housing', Icon: HouseIcon },
-  { label: 'Lemonade Stand', subtext: 'Community Pitcher', path: '/pitcher', Icon: LocalDrinkIcon },
+  { label: 'Lemonade Stand', subtext: 'Community Pitcher', path: '/pitcher', Icon: HandshakeIcon },
   { label: "Life's Lemons", subtext: 'Scrapbook', path: '/scrapbook', Icon: MenuBookIcon },
 ];
 

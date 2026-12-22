@@ -51,3 +51,10 @@ export function checkInternshipEligibility(
 export function calculateInternshipJobPayReduction(normalSalary: number): number {
   return normalSalary * 0.75;
 }
+
+export const INTERNSHIP_ACTION = 'Do an Internship';
+
+export function internshipWorkBlocks(jobs: { isActive: boolean; isPartTime: boolean; isSeasonal: boolean; job: { timeBlocks: number } }[]): number {
+  return jobs.reduce((total, job) => !job.isActive || job.isSeasonal ? total : total +
+    Math.min(job.isPartTime ? 2 : 4, job.isPartTime ? Math.ceil(job.job.timeBlocks / 2) : job.job.timeBlocks), 0);
+}

@@ -126,41 +126,53 @@ export interface CompatibilityInput {
   communication: number; // 0-100
 }
 
+export type CompatibilityFactor =
+  | 'debt'
+  | 'stress'
+  | 'family'
+  | 'compassion'
+  | 'patience'
+  | 'stressTolerance'
+  | 'communication';
+
+type CompatibilityComponents = Record<CompatibilityFactor, boolean>;
+
+function compatibilityComponents(input: CompatibilityInput): CompatibilityComponents {
+  const last2DebtStress = input.debtStressHistory.slice(-2);
+  const last2FamilyActions = input.familyActionHistory.slice(-2);
+  const totalFamilyActions = last2FamilyActions.reduce((sum, n) => sum + n, 0);
+
+  return {
+    debt: last2DebtStress.length >= 2 && last2DebtStress.every((s) => !s),
+    stress: input.currentStress < 90,
+    family: input.hasKidsUnder18 ? totalFamilyActions >= 1 : totalFamilyActions >= 2,
+    compassion: input.compassion >= 80,
+    patience: input.patience >= 80,
+    stressTolerance: input.stressTolerance >= 60,
+    communication: input.communication >= 80,
+  };
+}
+
+export function marriageCompatibilityLowFactors(input: CompatibilityInput): CompatibilityFactor[] {
+  const components = compatibilityComponents(input);
+  return (Object.keys(components) as CompatibilityFactor[]).filter((key) => !components[key]);
+}
+
 /**
  * Calculate annual marriage compatibility score.
  * Req 14B.1-9
  */
 export function calculateMarriageCompatibility(input: CompatibilityInput): number {
+  const components = compatibilityComponents(input);
   let score = 0;
 
-  // +2 if no debt stress for past 2 years
-  const last2DebtStress = input.debtStressHistory.slice(-2);
-  if (last2DebtStress.length >= 2 && last2DebtStress.every((s) => !s)) {
-    score += 2;
-  }
-
-  // +1 if stress < 90%
-  if (input.currentStress < 90) {
-    score += 1;
-  }
-
-  // Family actions
-  const last2FamilyActions = input.familyActionHistory.slice(-2);
-  const totalFamilyActions = last2FamilyActions.reduce((sum, n) => sum + n, 0);
-
-  if (input.hasKidsUnder18) {
-    // +2 if at least 1 family action in past 2 years
-    if (totalFamilyActions >= 1) score += 2;
-  } else {
-    // +2 if at least 2 family actions in past 2 years
-    if (totalFamilyActions >= 2) score += 2;
-  }
-
-  // Trait bonuses
-  if (input.compassion >= 80) score += 1;
-  if (input.patience >= 80) score += 1;
-  if (input.stressTolerance >= 60) score += 1;
-  if (input.communication >= 80) score += 2;
+  if (components.debt) score += 2;
+  if (components.stress) score += 1;
+  if (components.family) score += 2;
+  if (components.compassion) score += 1;
+  if (components.patience) score += 1;
+  if (components.stressTolerance) score += 1;
+  if (components.communication) score += 2;
 
   return score;
 }

@@ -5,11 +5,12 @@
  * Simple actions configure inline; actions with additional choices use a dialog.
  */
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Box, Card, CardContent, CardActions, Typography, Chip, Stack,
   Tooltip, IconButton, Button, Slider, Radio, RadioGroup,
   FormControlLabel, FormControl, Divider, Checkbox, Select, MenuItem, InputLabel,
-  CircularProgress, Dialog, DialogTitle, DialogContent, DialogActions, Alert,
+   CircularProgress, Dialog, DialogTitle, DialogContent, DialogActions, Alert, TextField,
 } from '@mui/material';
 import FavoriteIcon from '@mui/icons-material/Favorite';
 import FavoriteBorderIcon from '@mui/icons-material/FavoriteBorder';
@@ -25,6 +26,7 @@ import { skillTraitChipSx, SKILL_TRAIT_ICONS } from '../../lib/colorMaps';
 import { formatKey } from '../../components/cards/cardComponents';
 import GetHousingTransportPicker, { type AcquisitionSelection } from './GetHousingTransportPicker';
 import EducationCheckoutFields, { type EducationSelection } from './EducationCheckoutFields';
+import FindLoveButton from './FindLoveButton';
 
 export type CheckoutSelection = AcquisitionSelection & EducationSelection;
 
@@ -305,16 +307,40 @@ export default function ActionCard({
   const SINGULAR_ACTIONS = [
     'Get Housing', 'Get Transportation', 'Get Childcare', 'Pursue Education',
     'Get CPR Certification', 'Change Major', 'Apply for Scholarships',
-    'Try to Have Child',
+     'Try to Have Child', 'Remodel Home', 'Install a Pool', 'Install Solar Panels', 'Adopt a Pet', 'Put Pet Up for Adoption',
   ];
   const needsCartConfig = NEEDS_CART_CONFIG.includes(action.name);
   const needsEducation = action.name === 'Pursue Education' || action.name === 'Change Major';
   const isSingular = SINGULAR_ACTIONS.includes(action.name) || ['once_per_year', 'once_per_two_years'].includes(action.frequency);
 
   // ── Option variants (userInput) ────────────────────────────────────────────
-  const userInput = action.userInput as ActionUserInput | null;
+   const userInput = action.name === 'Get Childcare' ? {
+     type: 'dropdown', label: 'Childcare plan', options: [
+       { value: 'none', label: 'No childcare' }, { value: 'year_ft', label: 'Year full-time' },
+       { value: 'year_pt', label: 'Year part-time' }, { value: 'year_pt_summer_ft', label: 'Year part-time + summer full-time' },
+       { value: 'summer_ft', label: 'Summer full-time' }, { value: 'summer_pt', label: 'Summer part-time' },
+     ],
+   } as ActionUserInput : action.userInput as ActionUserInput | null;
   const hasOptions = !!userInput?.options?.length;
-  const configurable = needsCartConfig || needsEducation || hasOptions;
+   const grandkidSpending = action.name === 'Spend Money on Grandkids';
+   const isDonation = action.name === 'Donate to Charity';
+   const needsAmount = action.name === 'Remodel Home' || grandkidSpending || isDonation;
+   const minAmount = grandkidSpending ? 20 : 1;
+   const [amount, setAmount] = useState('');
+   const validAmount = /^\d+$/.test(amount) && Number(amount) >= minAmount && Number(amount) <= 2_147_483_647;
+   const amountField = needsAmount ? (
+     <TextField
+       fullWidth
+       size="small"
+       type="number"
+       label={grandkidSpending ? 'Amount per grandchild ($)' : isDonation ? 'Donation ($)' : 'Remodel budget ($)'}
+       value={amount}
+       inputProps={{ min: minAmount, step: 1 }}
+       onChange={(event) => setAmount(event.target.value)}
+     />
+   ) : null;
+   const confirmsEducationChange = ['Drop Out of School', 'Change School Full-Time/Part-Time'].includes(action.name);
+   const configurable = needsCartConfig || needsEducation || hasOptions || confirmsEducationChange;
   // "Priced" options carry their own cost/timeBlocks (e.g. Study Abroad plans) —
   // these bypass the normal TB slider/radio entirely, since the plan determines it.
   const isPricedOption =
@@ -350,16 +376,17 @@ export default function ActionCard({
   // Some actions (school time, gig/career actions) can never have their blocks marked as PTO
   const ptoAllowed = action.allowsPTO !== false;
 
-  const isVariable = !isPricedOption && action.maxTimeBlocks !== null && action.maxTimeBlocks > action.minTimeBlocks;
+  const mentalHealthDay = action.name === 'Take a Mental Health Day';
+  const isVariable = !isPricedOption && (action.maxTimeBlocks === null || action.maxTimeBlocks > action.minTimeBlocks);
   const increment = action.timeBlockIncrement ?? 1;
   const minBlocks = action.minTimeBlocks;
-  const maxBlocks = action.maxTimeBlocks ?? minBlocks;
+  const maxBlocks = mentalHealthDay ? Math.max(minBlocks, unpaidRemaining) : action.maxTimeBlocks ?? 60;
 
   // Available PTO this action can use (not yet committed elsewhere)
   const qty = isSingular || isVariable || isPricedOption ? 1 : addQty;
   const maxQuantity = Math.min(action.frequency === 'four_per_year' ? 4 : action.frequency === 'twice_per_year' ? 2 : 60,
     minBlocks > 0 ? Math.floor(60 / minBlocks) : 60);
-  const availablePTO = ptoAllowed ? Math.max(0, ptoRemaining - ptoCommitted) : 0;
+  const availablePTO = ptoAllowed && !mentalHealthDay ? Math.max(0, ptoRemaining - ptoCommitted) : 0;
   const availableUnpaid = ptoAllowed ? Math.max(0, unpaidRemaining) : 0;
   const availableBreak = action.name === 'Take a Mental Health Day' ? 0 : Math.max(0, schoolBreakRemaining);
 
@@ -375,7 +402,7 @@ export default function ActionCard({
   const [unpaidChoice, setUnpaidSplit] = useState<number | null>(null);
   const [breakChoice, setBreakSplit] = useState<number | null>(null);
   const durationBlocks = (isPricedOption ? (selectedOption?.timeBlocks ?? minBlocks) : isVariable ? totalBlocks : minBlocks) * qty;
-  const requiredTime = requiresPTO ? Math.min(durationBlocks, (typeof reqs.ptoOrUnpaidTimeBlocks === 'number' ? reqs.ptoOrUnpaidTimeBlocks : minBlocks) * qty) : 0;
+  const requiredTime = mentalHealthDay ? durationBlocks : requiresPTO ? Math.min(durationBlocks, (typeof reqs.ptoOrUnpaidTimeBlocks === 'number' ? reqs.ptoOrUnpaidTimeBlocks : minBlocks) * qty) : 0;
   const breakSplit = Math.min(availableBreak, durationBlocks, breakChoice ?? requiredTime);
   const ptoSplit = ptoAllowed ? Math.min(availablePTO, durationBlocks - breakSplit, ptoChoice ?? Math.max(0, requiredTime - breakSplit)) : 0;
   const unpaidSplit = Math.min(availableUnpaid, durationBlocks - breakSplit - ptoSplit, unpaidChoice ?? Math.max(0, requiredTime - breakSplit - ptoSplit));
@@ -413,7 +440,7 @@ export default function ActionCard({
   const displayPTO = inCart ? cartPtoBlocks : selectedPTO;
 
   // Effects — separate flat vs per-block rates for display
-  const healthFlat = typeof effects.health === 'number' ? effects.health : 0;
+  const healthFlat = [effects.health, effects.healthTemp, effects.healthPerm].reduce<number>((sum, value) => sum + (typeof value === 'number' ? value : 0), 0);
   const healthPerBlockRate = typeof effects.healthPerBlock === 'number' ? effects.healthPerBlock : 0;
   const stressFlat = typeof effects.stress === 'number' ? effects.stress : 0;
   const stressPerBlockRate = typeof effects.stressPerBlock === 'number' ? effects.stressPerBlock : 0;
@@ -495,15 +522,15 @@ export default function ActionCard({
 
   const requirementItems = [...new Set(formatRequirements(reqs, requiresPTO))];
   if (!requirementItems.length && !action.eligible) requirementItems.push(...new Set(action.eligibilityReasons.map(humanizeText)));
-  const isBlocked = !action.eligible || ptoSplit + unpaidSplit + breakSplit < requiredTime || optionRequiredButUnset;
+   const isBlocked = !action.eligible || ptoSplit + unpaidSplit + breakSplit < requiredTime || optionRequiredButUnset || (needsAmount && !validAmount);
 
   const handleAdd = (selection?: CheckoutSelection) => {
-    onAddToCart(action, selectedTB, selectedPTO, hasOptions ? selectedOptionValue : undefined, selectedOption?.label, qty, unpaidSplit, breakSplit, selection);
+     onAddToCart(action, selectedTB, selectedPTO, needsAmount ? amount : hasOptions ? selectedOptionValue : undefined, needsAmount ? fmt(Number(amount)) : selectedOption?.label, qty, unpaidSplit, breakSplit, selection);
     onCloseOptions?.();
   };
 
   const handleExpress = (selection?: CheckoutSelection) => {
-    onExpressCheckout(action, selectedTB, selectedPTO, hasOptions ? selectedOptionValue : undefined, selectedOption?.label, qty, unpaidSplit, breakSplit, selection);
+     onExpressCheckout(action, selectedTB, selectedPTO, needsAmount ? amount : hasOptions ? selectedOptionValue : undefined, selectedOption?.label, qty, unpaidSplit, breakSplit, selection);
   };
 
   // When in-cart PTO changes via +/−
@@ -518,6 +545,8 @@ export default function ActionCard({
   };
 
   const checkoutButtons = (selection?: CheckoutSelection, inDialog = true) => {
+    if (action.name === 'Find a Job') return <Button component={Link} to="/jobs?fromActions=1" variant="contained" size="small">Browse Jobs</Button>;
+    if (action.name === 'Find Love') return <FindLoveButton disabled={!action.eligible} />;
     const disabled = isBlocked || (needsCartConfig && !selection) || (needsEducation && !selection?.educationProgramId);
     const expressPending = expressCheckoutPending || expressCheckingOut;
     const buttonSx = inDialog ? undefined : { flex: '1 1 0', fontSize: '0.8rem' };
@@ -542,8 +571,11 @@ export default function ActionCard({
 
   const checkoutOptions = (
     <Box sx={{ p: 1 }}>
-      {needsEducation && <EducationCheckoutFields changeMajor={action.name === 'Change Major'} onChange={setEducation} />}
-      {hasOptions && <Box sx={{ mb: 1.5 }}>
+       {needsEducation && <EducationCheckoutFields changeMajor={action.name === 'Change Major'} onChange={setEducation} />}
+       {confirmsEducationChange && <Typography variant="body2">{action.name === 'Drop Out of School'
+         ? 'Drop your current program and forfeit any remaining scholarship funds?'
+         : 'Switch your current enrollment between full-time and part-time?'}</Typography>}
+       {hasOptions && <Box sx={{ mb: 1.5 }}>
         {userInput?.type === 'duration_sightseeing' ? <>
           <Typography variant="caption">{userInput.label ?? 'Choose your plan'}</Typography>
           <RadioGroup row aria-label="Study abroad duration" value={duration} onChange={(_, value) => setDuration(value as 'semester' | 'year')}>
@@ -752,6 +784,12 @@ export default function ActionCard({
           )}
         </Stack>
 
+        {effects.taxDeduction === true && (
+          <Typography variant="body2" color="success.dark" sx={{ mb: 1, fontWeight: 600 }}>
+            🧾 Up to $1,000 donated this year reduces your income taxes by the same amount. Taxes cannot go below $0.
+          </Typography>
+        )}
+
         {/* Requirements */}
         {requirementItems.length > 0 && (
           <Box sx={{ mb: 1 }}>
@@ -790,6 +828,7 @@ export default function ActionCard({
           <Typography variant="body2" fontWeight={700} color="text.secondary" sx={{ display: 'block', mb: 0.25 }}>
             ⚙️ Checkout options
           </Typography>
+          {amountField && <Box sx={{ mt: 1 }}>{amountField}</Box>}
           {configurable ? (
             <Box sx={{ display: 'flex', justifyContent: 'center', mt: 1 }}>
                <Button size="small" variant="outlined" sx={{ fontSize: '0.8rem' }} disabled={expressCheckoutPending || expressCheckingOut} onClick={() => { setEducation({}); onOpenOptions?.(); }}>View Options</Button>

@@ -4,10 +4,11 @@
  */
 import {
   Box, Paper, Typography, Stack, Chip, Divider, Table,
-  TableBody, TableCell, TableHead, TableRow, Tooltip,
+  TableBody, TableCell, TableHead, TableRow, Tooltip, Button,
 } from '@mui/material';
 import AccountBalanceIcon from '@mui/icons-material/AccountBalance';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
+import { Link as RouterLink } from 'react-router-dom';
 import type { ExpenseBreakdown } from './types';
 
 const HARVEST_GOLD = '#F5A623';
@@ -146,6 +147,36 @@ export default function TaxSummary({
         )}
       </Paper>
 
+      <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, mb: 2, borderColor: 'success.light', bgcolor: '#f1f8e9' }}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ xs: 'stretch', sm: 'center' }} justifyContent="space-between">
+          <Box>
+            <Typography variant="subtitle2" fontWeight={700} color="success.dark">
+              💝 Charitable Tax Credit
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Donate to Charity to reduce your income tax dollar-for-dollar, up to $1,000 each year.
+            </Typography>
+            {expenses.charityTaxCredit > 0 && (
+              <Typography variant="body2" fontWeight={700} color="success.dark" sx={{ mt: 0.5 }}>
+                This year's credit: -{fmt(expenses.charityTaxCredit)}
+                {expenses.charityDonations > expenses.charityTaxCredit
+                  ? ` (from ${fmt(expenses.charityDonations)} donated)`
+                  : ''}
+              </Typography>
+            )}
+          </Box>
+          <Button
+            component={RouterLink}
+            to="/actions?search=Donate%20to%20Charity"
+            variant="contained"
+            color="success"
+            sx={{ flexShrink: 0, alignSelf: { xs: 'stretch', sm: 'center' } }}
+          >
+            Donate to Charity
+          </Button>
+        </Stack>
+      </Paper>
+
       {/* Bracket breakdown */}
       {bracketBreakdown.length > 0 && (
         <Paper variant="outlined" sx={{ p: 2, borderRadius: 2, mb: 2 }}>
@@ -192,14 +223,43 @@ export default function TaxSummary({
                   </TableCell>
                 </TableRow>
               ))}
-              <TableRow>
-                <TableCell colSpan={2} sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
-                  Total
-                </TableCell>
-                <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem', color: 'error.main' }}>
-                  {fmt(bracketBreakdown.reduce((s, b) => s + b.taxInBracket, 0))}
-                </TableCell>
-              </TableRow>
+              {expenses.charityTaxCredit > 0 ? (
+                <>
+                  <TableRow>
+                    <TableCell colSpan={2} sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                      Tax Before Credits
+                    </TableCell>
+                    <TableCell align="right" sx={{ fontSize: '0.75rem', fontWeight: 600 }}>
+                      {fmt(expenses.taxBeforeCredit)}
+                    </TableCell>
+                  </TableRow>
+                  <TableRow>
+                    <TableCell colSpan={2} sx={{ fontSize: '0.75rem', color: 'success.dark' }}>
+                      Charitable Tax Credit
+                    </TableCell>
+                    <TableCell align="right" sx={{ fontSize: '0.75rem', fontWeight: 600, color: 'success.dark' }}>
+                      -{fmt(expenses.charityTaxCredit)}
+                    </TableCell>
+                  </TableRow>
+                  <TableRow>
+                    <TableCell colSpan={2} sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                      Total Tax
+                    </TableCell>
+                    <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem', color: 'error.main' }}>
+                      {fmt(totalTax)}
+                    </TableCell>
+                  </TableRow>
+                </>
+              ) : (
+                <TableRow>
+                  <TableCell colSpan={2} sx={{ fontWeight: 700, fontSize: '0.75rem' }}>
+                    Total
+                  </TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 700, fontSize: '0.75rem', color: 'error.main' }}>
+                    {fmt(totalTax)}
+                  </TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </Paper>

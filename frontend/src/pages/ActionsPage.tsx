@@ -6,12 +6,12 @@
  *
  * Requirements: Req 8, Req 22
  */
-import { useState, useCallback, useEffect, useRef, memo } from 'react';
+import { useState, useCallback, useEffect, useRef, memo, type ReactNode } from 'react';
 import {
   Box, Typography, TextField, InputAdornment, Grid, Stack,
   Fab, Badge, Alert, Skeleton, Chip, Tooltip, FormControl,
   InputLabel, Select, MenuItem, Divider, CircularProgress, IconButton,
-  Collapse, Paper, Button,
+  Collapse, Paper, Button, useMediaQuery, useTheme,
 } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import ClearIcon from '@mui/icons-material/Clear';
@@ -20,7 +20,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import InsightsIcon from '@mui/icons-material/Insights';
 import { useDispatch, useSelector } from 'react-redux';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { RootState } from '../store';
 import {
@@ -141,20 +141,78 @@ const DebouncedSearchInput = memo(function DebouncedSearchInput({
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
+function MasonryActionGrid({
+  actions,
+  renderAction,
+}: {
+  actions: ActionItem[];
+  renderAction: (action: ActionItem) => ReactNode;
+}) {
+  const theme = useTheme();
+  const isDesktop = useMediaQuery(theme.breakpoints.up('md'));
+  const isTablet = useMediaQuery(theme.breakpoints.between('sm', 'md'));
+  const columnCount = isDesktop ? 3 : isTablet ? 2 : 1;
+  const columns: ActionItem[][] = Array.from({ length: columnCount }, () => []);
+
+  actions.forEach((action, index) => {
+    columns[index % columnCount].push(action);
+  });
+
+  return (
+    <Box
+      sx={{
+        display: 'grid',
+        gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`,
+        gap: 2,
+        alignItems: 'start',
+      }}
+    >
+      {columns.map((column, columnIndex) => (
+        <Stack spacing={2} key={`column-${columnCount}-${columnIndex}`}>
+          {column.map((action) => (
+            <Box key={action.id}>{renderAction(action)}</Box>
+          ))}
+        </Stack>
+      ))}
+    </Box>
+  );
+}
+
 export default function ActionsPage() {
   const dispatch = useDispatch();
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const { userId, playerId, gameSessionId, money, health, stress } = useSelector((s: RootState) => s.auth);
   const { cart, favorites, filters, cartDrawerOpen } = useSelector((s: RootState) => s.actions);
 
   const [checkoutResult, setCheckoutResult] = useState<CheckoutResult | null>(null);
   const [resultModalOpen, setResultModalOpen] = useState(false);
+  const availableAdoptions = useQuery({
+    queryKey: ['availableAdoptions', gameSessionId], enabled: !!gameSessionId,
+    queryFn: async () => (await api.get<{ applications: { id: string }[] }>('/relationships/adopt/available', { params: { gameSessionId } })).data.applications,
+  });
+  const acceptAdoption = useMutation({
+    mutationFn: async (applicationId: string) => (await api.post<{ message: string }>('/relationships/adopt/accept', { gameSessionId, applicationId })).data,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['availableAdoptions', gameSessionId] }),
+  });
   const [tipsOverride, setTipsOverride] = useState<{ key: string; open: boolean }>();
   const tipsKey = `lemonade:actions:tips-dismissed:${userId ?? playerId ?? 'guest'}`;
   const tipsOpen = tipsOverride?.key === tipsKey ? tipsOverride.open : localStorage.getItem(tipsKey) !== 'true';
   const [guidanceId, setGuidanceId] = useState<string | null>(null);
   const [searchReset, setSearchReset] = useState(0);
+
+  useEffect(() => {
+    const search = searchParams.get('search');
+    if (search === null) return;
+    setGuidanceId(null);
+    dispatch(resetFilters());
+    dispatch(setFilters({ search }));
+    setSearchReset((value) => value + 1);
+    const next = new URLSearchParams(searchParams);
+    next.delete('search');
+    setSearchParams(next, { replace: true });
+  }, [dispatch, searchParams, setSearchParams]);
 
   const toggleTips = () => {
     setTipsOverride({ key: tipsKey, open: !tipsOpen });
@@ -188,7 +246,7 @@ export default function ActionsPage() {
       return data as {
         breakdown: TimeBlockBreakdown;
         availableActivityBlocks: number;
-        actionTime: { activityBlocks: number; schoolBreakBlocks: number; unpaidBlocks: number; ptoBlocks: number; usedActivity: number; usedBreak: number; paidUsed: number; unpaidUsed: number };
+        actionTime: { activityBlocks: number; schoolBreakBlocks: number; unpaidBlocks: number; mentalHealthLeaveBlocks: number; ptoBlocks: number; usedActivity: number; usedBreak: number; paidUsed: number; unpaidUsed: number };
         requiredActions?: Array<{ actionName: string; blocks: number; reason: string }>;
         reservedBlocks?: number;
         allocations: TimeItem[];
@@ -303,6 +361,7 @@ export default function ActionsPage() {
 
   // ── Checkout ───────────────────────────────────────────────────────────────
   interface ExecuteResponse {
+    message?: string;
     expectedBabies?: number;
     educationProgramName?: string;
     divorceScheduled?: CheckoutResult['divorceScheduled'];
@@ -311,6 +370,8 @@ export default function ActionsPage() {
     pitcherLemons?: number;
     pitcherGoal?: number;
     healthChange: { temporary: number; permanent: number };
+    newHealth?: number;
+    newStress?: number;
     stressChange: number;
     skillGains: Record<string, number>;
     traitGains: Record<string, number>;
@@ -329,7 +390,7 @@ export default function ActionsPage() {
     queryClient.invalidateQueries({ queryKey: ['timeBlocks'] });
     queryClient.invalidateQueries({ queryKey: ['timeBlockHistory'] });
     queryClient.invalidateQueries({ queryKey: ['cartValidation'] });
-    for (const key of ['housing', 'playerHousing', 'vehicles', 'vehiclesOwned', 'playerBasic', 'education', 'educationCheckout', 'educationPrograms', 'playerEducation']) {
+    for (const key of ['housing', 'playerHousing', 'vehicles', 'vehiclesOwned', 'playerBasic', 'education', 'educationCheckout', 'educationPrograms', 'playerEducation', 'jobs', 'financesExpenses', 'financesForecast']) {
       queryClient.invalidateQueries({ queryKey: [key] });
     }
 
@@ -338,6 +399,7 @@ export default function ActionsPage() {
     if (data.pitcherLemons !== undefined) dispatch(setGameState({ pitcherLemons: data.pitcherLemons, pitcherGoal: data.pitcherGoal }));
 
     setCheckoutResult({
+      message: data.message,
       expectedBabies: data.expectedBabies,
       educationProgramName: data.educationProgramName,
       divorceScheduled: data.divorceScheduled,
@@ -347,8 +409,8 @@ export default function ActionsPage() {
       stressDelta: data.stressChange,
       skillGains: data.skillGains,
       traitGains: data.traitGains,
-      newHealth: Math.min(100, Math.max(0, health + healthDelta)),
-      newStress: Math.min(100, Math.max(0, stress + data.stressChange)),
+      newHealth: data.newHealth ?? Math.min(100, Math.max(0, health + healthDelta)),
+      newStress: data.newStress ?? Math.min(100, Math.max(0, stress + data.stressChange)),
       newMoney,
     });
     setResultModalOpen(true);
@@ -385,6 +447,7 @@ export default function ActionsPage() {
   const expressMutation = useMutation({
     mutationFn: async (item: {
       actionId: string;
+      actionName: string;
       timeBlocks: number;
       ptoBlocks: number;
       unpaidBlocks?: number;
@@ -397,6 +460,11 @@ export default function ActionsPage() {
       educationProgramId?: string;
       educationPartTime?: boolean;
     }) => {
+      if (item.actionName === 'Apply to Adopt Child') {
+        const { data } = await api.post<{ lemonsEarned?: number; message: string }>('/relationships/adopt', { gameSessionId, ageGroup: item.selectedOption });
+        return { success: true, healthChange: { temporary: 0, permanent: 0 }, stressChange: 0, skillGains: {}, traitGains: {}, totalCost: 0, incomeEarned: 0,
+          totalTimeBlocks: 6, lemonsEarned: data.lemonsEarned ?? 0, message: data.message } satisfies ExecuteResponse;
+      }
       const { data } = await api.post('/actions/execute', {
         gameSessionId,
         checkoutKind: 'express',
@@ -436,7 +504,7 @@ export default function ActionsPage() {
     selection?: CheckoutSelection,
   ) => {
     if (expressMutation.isPending) return;
-    expressMutation.mutate({ ...selection, actionId: action.id, timeBlocks, ptoBlocks, selectedOption, quantity, unpaidBlocks, schoolBreakBlocks });
+    expressMutation.mutate({ ...selection, actionId: action.id, actionName: action.name, timeBlocks, ptoBlocks, selectedOption, quantity, unpaidBlocks, schoolBreakBlocks });
   }, [expressMutation]);
 
   const handleAddToCart = useCallback((
@@ -459,7 +527,8 @@ export default function ActionsPage() {
       ptoBlocks,
       unpaidBlocks,
       schoolBreakBlocks,
-      calculatedCost: selectedOptionData?.cost ?? action.calculatedCost,
+      calculatedCost: ['Remodel Home', 'Donate to Charity'].includes(action.name) ? Number(selectedOption) : action.name === 'Spend Money on Grandkids'
+        ? Number(selectedOption) * Number(action.effects.grandchildCount ?? 0) : selectedOptionData?.cost ?? action.calculatedCost,
       calculatedLemons: action.calculatedLemons,
       quantity,
       executionType: action.executionType,
@@ -552,6 +621,13 @@ export default function ActionsPage() {
       <Box sx={{ mb: 2 }}>
         <TimeBlockVisualizer items={schedule?.items} overbooked={schedule?.overbooked} loading={tbLoading} />
       </Box>
+{availableAdoptions.data?.map(({ id }) => <Alert key={id} severity="info" action={<Button disabled={acceptAdoption.isPending}
+        onClick={() => acceptAdoption.mutate(id)}>Accept adoption</Button>}>
+        A child is available. Accept to welcome them next year for two activity blocks.
+      </Alert>)}
+      {acceptAdoption.data && <Alert severity="success">{acceptAdoption.data.message}</Alert>}
+      {acceptAdoption.error && <Alert severity="error">{(acceptAdoption.error as { response?: { data?: { error?: string; reasons?: string[] } } }).response?.data?.reasons?.join(' ') ||
+        (acceptAdoption.error as { response?: { data?: { error?: string } } }).response?.data?.error || 'Could not accept adoption.'}</Alert>}
       <TimeBlockHistoryDialog open={historyOpen} onClose={() => setHistoryOpen(false)} playerId={playerId} />
 
        {/* Tips & Guidance (collapsible) */}
@@ -604,7 +680,7 @@ export default function ActionsPage() {
                 <Box>
                   <Typography variant="body2" fontWeight={700} color="primary.main" sx={{ mb: 0.75 }}>🏖️ Paid Time Off (PTO)</Typography>
                   <Typography variant="body2" color="text.secondary">
-                    Paid PTO comes from eligible jobs. Some actions also accept unpaid leave or School Break blocks. Mental health days require paid PTO or unpaid leave.
+                    Paid PTO comes from eligible jobs. Mental health days use unpaid leave from scheduled work, which reduces this year’s pay. School breaks do not qualify.
                   </Typography>
                 </Box>
                 <Box>
@@ -704,7 +780,7 @@ export default function ActionsPage() {
       {/* Error state */}
       {isError && (
         <Alert severity="error" sx={{ mb: 2 }}>
-          Failed to load actions. Make sure you're connected to the game server.
+          Failed to load actions. Make sure you are connected to the game server.
         </Alert>
       )}
 
@@ -725,43 +801,44 @@ export default function ActionsPage() {
           </Typography>
         </Box>
       ) : (
-        <Grid container spacing={2}>
-          {displayedActions.map((action) => {
+        <MasonryActionGrid
+          actions={displayedActions}
+          renderAction={(action) => {
             const cartItem = cart.find((i) => i.actionId === action.id);
             return (
-              <Grid item xs={12} sm={6} md={4} key={action.id}>
-                <ActionCard
-                  action={action}
-                  isFavorite={favorites.includes(action.id)}
-                  inCart={!!cartItem}
-                  cartTimeBlocks={cartItem?.timeBlocks}
-                  cartPtoBlocks={cartItem?.ptoBlocks}
-                  cartUnpaidBlocks={cartItem?.unpaidBlocks}
-                  cartSchoolBreakBlocks={cartItem?.schoolBreakBlocks}
-                  unpaidRemaining={unpaidRemaining - committedUnpaid}
-                  schoolBreakRemaining={breaksRemaining - committedBreaks}
-                  cartQuantity={cartItem?.quantity}
-                  cartSelectedOptionLabel={cartItem?.selectedOptionLabel}
-                  ptoRemaining={ptoRemaining}
-                  ptoCommitted={cart
-                    .filter((i) => i.actionId !== action.id)
-                     .reduce((s, i) => s + i.ptoBlocks, 0)}
-                  onToggleFavorite={handleToggleFavorite}
-                  onAddToCart={handleAddToCart}
-                  onExpressCheckout={handleExpressCheckout}
-                   expressCheckingOut={expressMutation.isPending && expressMutation.variables?.actionId === action.id}
-                   expressCheckoutPending={expressMutation.isPending}
-                  onRemoveFromCart={handleRemoveFromCart}
-                  onUpdateCartPto={handleUpdateCartPto}
-                  expressError={optionsActionId === action.id && expressMutation.variables?.actionId === action.id ? expressError : null}
-                  optionsOpen={optionsActionId === action.id}
-                  onOpenOptions={() => { expressMutation.reset(); setOptionsActionId(action.id); }}
-                  onCloseOptions={() => { expressMutation.reset(); setOptionsActionId(null); }}
-                />
-              </Grid>
+              <ActionCard
+                action={action}
+                isFavorite={favorites.includes(action.id)}
+                inCart={!!cartItem}
+                cartTimeBlocks={cartItem?.timeBlocks}
+                cartPtoBlocks={cartItem?.ptoBlocks}
+                cartUnpaidBlocks={cartItem?.unpaidBlocks}
+                cartSchoolBreakBlocks={cartItem?.schoolBreakBlocks}
+                unpaidRemaining={action.name === 'Take a Mental Health Day'
+                  ? Math.min(unpaidRemaining - committedUnpaid, tbData?.actionTime.mentalHealthLeaveBlocks ?? 0)
+                  : unpaidRemaining - committedUnpaid}
+                schoolBreakRemaining={breaksRemaining - committedBreaks}
+                cartQuantity={cartItem?.quantity}
+                cartSelectedOptionLabel={cartItem?.selectedOptionLabel}
+                ptoRemaining={ptoRemaining}
+                ptoCommitted={cart
+                  .filter((i) => i.actionId !== action.id)
+                  .reduce((s, i) => s + i.ptoBlocks, 0)}
+                onToggleFavorite={handleToggleFavorite}
+                onAddToCart={handleAddToCart}
+                onExpressCheckout={handleExpressCheckout}
+                expressCheckingOut={expressMutation.isPending && expressMutation.variables?.actionId === action.id}
+                expressCheckoutPending={expressMutation.isPending}
+                onRemoveFromCart={handleRemoveFromCart}
+                onUpdateCartPto={handleUpdateCartPto}
+                expressError={optionsActionId === action.id && expressMutation.variables?.actionId === action.id ? expressError : null}
+                optionsOpen={optionsActionId === action.id}
+                onOpenOptions={() => { expressMutation.reset(); setOptionsActionId(action.id); }}
+                onCloseOptions={() => { expressMutation.reset(); setOptionsActionId(null); }}
+              />
             );
-          })}
-        </Grid>
+          }}
+        />
       )}
 
       {/* Floating cart button */}

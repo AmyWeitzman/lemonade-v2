@@ -287,12 +287,19 @@ export default function JobsPage() {
   // ── Apply mutation ─────────────────────────────────────────────────────────
   const applyMutation = useMutation({
     mutationFn: async ({ jobId, partTime, summerOnly }: { jobId: string; partTime: boolean; summerOnly?: boolean }) => {
-      const res = await api.post(`/jobs/${jobId}/apply`, { gameSessionId, partTime, summerOnly });
+      const fromActions = new URLSearchParams(window.location.search).has('fromActions');
+      const res = await api.post<{ hired?: boolean; message?: string }>(`/jobs/${jobId}/apply`, { gameSessionId, partTime, summerOnly, fromActions });
       return res.data;
     },
     onMutate: ({ jobId }) => setApplyingId(jobId),
-    onSuccess: (_data, { jobId }) => {
+    onSuccess: (data, { jobId }) => {
       const job = jobsData?.jobs.find((j) => j.id === jobId);
+      if (data.hired === false) {
+        setToast({ message: data.message ?? 'The employer went with another candidate.', severity: 'info' });
+        queryClient.invalidateQueries({ queryKey: ['timeBlocks'] });
+        queryClient.invalidateQueries({ queryKey: ['playerBasic'] });
+        return;
+      }
       setToast({ message: `You're now employed as ${job?.title ?? 'a new job'}!`, severity: 'success' });
       queryClient.invalidateQueries({ queryKey: ['jobs'] });
       queryClient.invalidateQueries({ queryKey: ['playerEmployments'] });

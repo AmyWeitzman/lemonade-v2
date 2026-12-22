@@ -39,6 +39,8 @@ export interface ChildcareInput {
 }
 
 export interface PlayerTimeBlockInput {
+  sleepBlocksLost?: number;
+  workBlocksFreed?: number;
   employments: Array<{
     isActive: boolean;
     isPartTime: boolean;
@@ -254,7 +256,7 @@ export function calculateWorkTimeBlocks(
  */
 export function calculateTimeBlocks(playerData: PlayerTimeBlockInput): TimeBlockBreakdown {
   const TOTAL = 60;
-  const SLEEP = 20;
+  const SLEEP = Math.max(0, 20 - (playerData.sleepBlocksLost ?? 0));
 
   // 1. Work + PTO
   const empInputs = playerData.employments.map((e) => ({
@@ -263,7 +265,9 @@ export function calculateTimeBlocks(playerData: PlayerTimeBlockInput): TimeBlock
     isActive: e.isActive,
     ptoUsed: e.ptoUsed,
   }));
-  const { work, ptoUsed } = calculateWorkTimeBlocks(empInputs);
+  const scheduled = calculateWorkTimeBlocks(empInputs);
+  const ptoUsed = scheduled.ptoUsed;
+  const work = Math.max(0, scheduled.work - (playerData.workBlocksFreed ?? 0));
 
   // 2. Childcare
   const activeJobs = playerData.employments

@@ -34,7 +34,7 @@ import { getActionTimeBudget } from '../lib/actionTimeBudget';
 import { currentTimeItems } from '../lib/timeAllocations';
 import { moneyText } from '../lib/moneyText';
 import type { ParentContributions } from '../lib/playerInit';
-import { calculateMandatoryExpenses } from '../lib/expenses';
+import { applyScholarshipsToTuition, calculateMandatoryExpenses } from '../lib/expenses';
 import { calculateRecommendedPerPlayer } from '../lib/pitcher';
 
 const router = Router();
@@ -788,6 +788,10 @@ router.post(
           },
         });
         if (!settled.count) throw new ExpensesConflict();
+        for (const education of fullPlayer.educations) {
+          const { scholarships } = applyScholarshipsToTuition(education, session.currentYear);
+          if (scholarships.length) await tx.education.update({ where: { id: education.id }, data: { scholarships } });
+        }
 
         const items = await currentTimeItems(tx, fullPlayer, session.currentYear, time);
         await tx.yearlyTimeAllocation.create({ data: { playerId: player.id, year: session.currentYear, items } });

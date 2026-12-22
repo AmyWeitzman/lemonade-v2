@@ -29,6 +29,7 @@ describe('time allocation', () => {
     };
     const data = {
       actionHistory: {
+        findFirst: vi.fn().mockResolvedValue({ count: 1 }),
         aggregate: vi.fn().mockResolvedValue({ _sum: { activityBlocks: 13, schoolBreakBlocks: 4, ptoBlocks: 2, unpaidBlocks: 1 } }),
         findMany: vi.fn().mockResolvedValue([
           { year: 3, action: action('Study', ['schoolwork']), totalTimeBlocks: 4, familyTimeBlocks: 0 },
@@ -48,7 +49,7 @@ describe('time allocation', () => {
     const items = await currentTimeItems(db, player, 3, time);
     expect(items).toContainEqual({ category: 'goodDeeds', subgroup: 'Helped another player', label: 'Make soup (Food Poisoning)', blocks: 1 });
     expect(items).toContainEqual({ category: 'emergency', subgroup: 'Life events', label: 'Major Health Problem', blocks: 2 });
-    expect(summarizeTime(items, 60)).toEqual({ sleep: 20, work: 18, school: 4, family: 7, homeAuto: 1,
+    expect(summarizeTime(items, 60)).toEqual({ sleep: 19, work: 18, school: 4, family: 7, homeAuto: 1,
       activities: 11, emergency: 2, goodDeeds: 1, unused: 0 });
     expect(summarizeTime((await recordedTimeByYear(db, player.id, player.gameSessionId)).get(3)!, 60, true)).toMatchObject({
       work: null, school: 4, family: 5, homeAuto: null, unused: null,

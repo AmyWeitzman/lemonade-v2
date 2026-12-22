@@ -2,12 +2,13 @@ import type { Prisma } from '@prisma/client';
 import { getActionTimeBudget } from './actionTimeBudget';
 import { getHouseholdVehicles, getRequiredActions } from './actionRequirements';
 import type { ParentContributions } from './playerInit';
+import { checkFrequencyLimit, type ActionRow } from './actions';
 
 export class ActionTimeConflict extends Error {}
 
 /** Charge actions that finish in dedicated routes rather than the cart checkout. */
 export async function recordStandaloneActionTime(tx: Prisma.TransactionClient, input: {
-  playerId: string; actionName: string; blocks: number; expectedUpdate: Date; lemons?: number; workBlocksFreed?: number; requiresSingle?: boolean;
+  playerId: string; actionName: string; blocks: number; expectedUpdate: Date; lemons?: number; workBlocksFreed?: number; requiresSingle?: boolean; checkFrequency?: boolean;
 }) {
   const { playerId, actionName, blocks, expectedUpdate, lemons = 0, workBlocksFreed = 0, requiresSingle } = input;
   const player = await tx.player.findUniqueOrThrow({ where: { id: playerId }, include: {
@@ -36,7 +37,13 @@ export async function recordStandaloneActionTime(tx: Prisma.TransactionClient, i
     updatedAt: new Date(Math.max(Date.now(), expectedUpdate.getTime() + 1)),
   } });
   if (!claimed.count) throw new ActionTimeConflict('Your schedule changed. Please try again.');
-  const { id: actionId } = await tx.action.findUniqueOrThrow({ where: { name: actionName }, select: { id: true } });
+  const action = await tx.action.findUniqueOrThrow({ where: { name: actionName } });
+  const actionId = action.id;
+  if (input.checkFrequency) {
+    const history = await tx.actionHistory.findUnique({ where: { playerId_actionId_year: { playerId, actionId, year } } });
+    const error = checkFrequencyLimit(action as unknown as ActionRow, history);
+    if (error) throw new ActionTimeConflict(error);
+  }
   await tx.actionHistory.upsert({ where: { playerId_actionId_year: { playerId, actionId, year } },
     create: { playerId, actionId, year, totalTimeBlocks: blocks, activityBlocks: blocks, lemonsEarned: lemons },
     update: { count: { increment: 1 }, totalTimeBlocks: { increment: blocks }, activityBlocks: { increment: blocks }, lemonsEarned: { increment: lemons } },

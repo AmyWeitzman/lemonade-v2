@@ -17,6 +17,27 @@ import { calculateMaxPTO, hasSufficientPTO } from '../lib/pto';
 
 const router = Router();
 
+router.get('/options', authorize, async (req: Request, res: Response): Promise<void> => {
+  const input = z.object({ gameSessionId: z.string().min(1) }).safeParse(req.query);
+  if (!input.success) { res.status(400).json({ error: 'Game session required.' }); return; }
+  try {
+    const player = await prisma.player.findUnique({
+      where: { userId_gameSessionId: { userId: req.user!.userId, gameSessionId: input.data.gameSessionId } },
+      include: { gameSession: true, employments: { where: { isActive: true, isSeasonal: false, isPartTime: false }, include: { job: true } } },
+    });
+    if (!player) { res.status(404).json({ error: 'Player not found.' }); return; }
+    const alreadyRequested = player.ptoRequestedYear === player.gameSession.currentYear;
+    const jobs = !player.isAlive || player.yearComplete || player.gameSession.status !== 'active' || alreadyRequested ? [] : player.employments.flatMap((employment) => {
+      const maxBlocks = Math.min(employment.ptoRemaining, calculateMaxPTO(employment.job.timeBlocks, false) - employment.ptoUsed);
+      return employment.job.ptoTimeBlocks > 0 && maxBlocks > 0 ? [{ id: employment.id, title: employment.job.title, maxBlocks }] : [];
+    });
+    res.json({ jobs, alreadyRequested });
+  } catch (error) {
+    console.error('[pto/options]', error);
+    res.status(500).json({ error: 'Could not load PTO options.' });
+  }
+});
+
 const requestPTOSchema = z.object({
   gameSessionId: z.string().min(1),
   employmentId: z.string().min(1),
@@ -43,6 +64,7 @@ router.post(
         where: { userId_gameSessionId: { userId: req.user!.userId, gameSessionId } },
         include: {
           employments: { where: { isActive: true }, include: { job: true } },
+          gameSession: true,
         },
       });
 
@@ -55,6 +77,7 @@ router.post(
         res.status(403).json({ error: 'Player does not belong to this session' });
         return;
       }
+      if (player.yearComplete || player.gameSession.status !== 'active') { res.status(400).json({ error: 'There is no active year to request PTO in.' }); return; }
 
       // Find the specific employment
       const employment = player.employments.find((e) => e.id === employmentId);
@@ -64,8 +87,8 @@ router.post(
       }
 
       // Part-time jobs get no PTO
-      if (employment.isPartTime) {
-        res.status(400).json({ error: 'Part-time jobs do not have PTO' });
+      if (employment.isPartTime || employment.isSeasonal) {
+        res.status(400).json({ error: 'Part-time and seasonal jobs do not have PTO' });
         return;
       }
 
@@ -76,7 +99,7 @@ router.post(
       }
 
       // Validate max PTO (half of job's time blocks)
-      const maxPTO = calculateMaxPTO(employment.job.timeBlocks, employment.isPartTime);
+      const maxPTO = Math.max(0, calculateMaxPTO(employment.job.timeBlocks, employment.isPartTime) - employment.ptoUsed);
       if (blocksRequested > maxPTO) {
         res.status(400).json({
           error: `Cannot request more than ${maxPTO} PTO blocks (half of job's ${employment.job.timeBlocks} time blocks)`,
@@ -92,9 +115,7 @@ router.post(
         return;
       }
 
-      // Check once-per-year limit: ptoUsed must be 0 (no PTO requested yet this year)
-      const currentPtoUsed = (employment as unknown as { ptoUsed: number }).ptoUsed ?? 0;
-      if (currentPtoUsed > 0) {
+      if (player.ptoRequestedYear === player.gameSession.currentYear) {
         res.status(400).json({
           error: 'PTO can only be requested once per year. Please include all needed PTO in one request.',
         });
@@ -102,13 +123,15 @@ router.post(
       }
 
       // Deduct from ptoRemaining, set ptoUsed for this year
-      await prisma.employment.update({
-        where: { id: employmentId },
-        data: {
-          ptoRemaining: { decrement: blocksRequested },
-          ...({ ptoUsed: blocksRequested } as Record<string, unknown>),
-        } as Parameters<typeof prisma.employment.update>[0]['data'],
+      const updated = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.player.updateMany({ where: { id: player.id, updatedAt: player.updatedAt, yearComplete: false },
+          data: { ptoRequestedYear: player.gameSession.currentYear, updatedAt: new Date(Math.max(Date.now(), player.updatedAt.getTime() + 1)) } });
+        if (!claimed.count) return false;
+        await tx.employment.update({ where: { id: employmentId, isActive: true, ptoUsed: employment.ptoUsed, ptoRemaining: { gte: blocksRequested } },
+          data: { ptoRemaining: { decrement: blocksRequested }, ptoUsed: { increment: blocksRequested } } });
+        return true;
       });
+      if (!updated) { res.status(409).json({ error: 'Your PTO changed. Refresh and try again.' }); return; }
 
       await sendNotification(
         player.id,
@@ -130,7 +153,7 @@ router.post(
         success: true,
         blocksRequested,
         ptoRemaining: employment.ptoRemaining - blocksRequested,
-        ptoUsed: blocksRequested,
+        ptoUsed: employment.ptoUsed + blocksRequested,
         message: `${blocksRequested} work time block${blocksRequested !== 1 ? 's' : ''} converted to activity time blocks.`,
       });
     } catch (err) {

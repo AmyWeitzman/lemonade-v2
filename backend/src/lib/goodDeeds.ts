@@ -2,6 +2,16 @@ import { getGoodDeedMultiplier } from './cards';
 import type { Prisma } from '@prisma/client';
 import { adjustPitcherLemons } from './pitcher';
 
+/** Store action-triggered opportunities in the same response queue as card deeds. */
+export async function createActionDeedOpportunity(tx: Prisma.TransactionClient, playerId: string, year: number, actionName: string) {
+  const id = `action-deed:${actionName}`;
+  await tx.card.upsert({ where: { id }, update: {}, create: {
+    id, name: actionName, type: 'good', frequency: 0, isGoodDeedOpportunity: true,
+    goodDeedOptions: [{ description: 'Volunteer in your community', cost: 0, timeBlocks: 1 }],
+  } });
+  return tx.cardEvent.create({ data: { playerId, year, cardId: id }, select: { id: true } });
+}
+
 export interface GoodDeedResponse {
   playerId: string;
   accepted: boolean;
@@ -68,5 +78,6 @@ export async function rewardCompletedAdoption(tx: Prisma.TransactionClient, sess
   const player = await tx.player.update({ where: { id: playerId }, data: { goodDeedCount: { increment: 1 } }, select: { goodDeedCount: true } });
   const lemons = base * getGoodDeedMultiplier(player.goodDeedCount - 1);
   await tx.player.update({ where: { id: playerId }, data: { totalLemonsEarned: { increment: lemons } } });
-  return { lemons, pitcher: await adjustPitcherLemons(tx, sessionId, playerId, lemons) };
+  const opportunity = await createActionDeedOpportunity(tx, playerId, (await tx.gameSession.findUniqueOrThrow({ where: { id: sessionId }, select: { currentYear: true } })).currentYear, 'Adopt a Child');
+  return { lemons, pitcher: await adjustPitcherLemons(tx, sessionId, playerId, lemons), opportunity };
 }

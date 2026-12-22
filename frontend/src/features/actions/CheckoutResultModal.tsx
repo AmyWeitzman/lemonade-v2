@@ -71,6 +71,7 @@ export default function CheckoutResultModal({ open, result, onClose }: Props) {
       </DialogTitle>
 
       <DialogContent>
+        {result.message && <Typography sx={{ my: 2 }}>{result.message}</Typography>}
         {result.expectedBabies !== undefined && <Typography sx={{ my: 2 }}>
           {result.expectedBabies > 0
             ? `You’re expecting ${result.expectedBabies === 1 ? 'a baby' : `${result.expectedBabies} babies`} next year. Check Recommended Actions to see if your home or transportation needs an upgrade.`

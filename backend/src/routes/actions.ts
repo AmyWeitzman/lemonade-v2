@@ -15,13 +15,17 @@ import { prisma } from '../lib/prisma';
 import { authorize } from '../middleware/authorize';
 import { validatePlayerAlive } from '../middleware/validatePlayerAlive';
 import { getIO } from '../socket';
-import { getActionTimeBudget } from '../lib/actionTimeBudget';
+import { getActionTimeBudget, STAY_UP_LATE } from '../lib/actionTimeBudget';
 import { COUCH_STRESS, COUCH_MOVING_BLOCKS } from '../lib/housingRules';
 import { expandCheckoutBlocks } from '../lib/checkoutBlocks';
 import { prepareEducationChange } from '../lib/educationCheckout';
-import { annualEmploymentPay, unpaidLeavePay, validateTimeOff, type ActionBlockSplit } from '../lib/actionTime';
+import { academicBlockTarget, quoteAcademicAction } from '../lib/academicActions';
+import { adoptPet, PET_ADOPTION_FEES, type PetSize } from '../lib/pets';
+import { calculateAuditionSuccessChance } from '../lib/careers';
+import { INTERNSHIP_ACTION, internshipWorkBlocks } from '../lib/internship';
+import { annualEmploymentPay, canTakeMentalHealthLeave, MENTAL_HEALTH_DAY, unpaidLeavePay, validateTimeOff, type ActionBlockSplit } from '../lib/actionTime';
 import { DIVORCE_ACTION, getDivorceQuote, quoteDivorceAction } from '../lib/divorce';
-import { actionDeedReward } from '../lib/goodDeeds';
+import { actionDeedReward, createActionDeedOpportunity } from '../lib/goodDeeds';
 import { actionTimeBucket } from '../lib/timeAllocations';
 import { adjustPitcherLemons } from '../lib/pitcher';
 import {
@@ -36,13 +40,6 @@ import {
   type MusicProgress,
   type ActingProgress,
 } from '../lib/careerProgress';
-import {
-  addPool,
-  addSolarPanels,
-  addRemodel,
-  hasImprovement,
-  type HomeImprovement,
-} from '../lib/homeImprovements';
 import {
   checkActionEligibility,
   calculateActionCost,
@@ -69,11 +66,15 @@ import {
   type ResolveHousingResult,
   type ResolveVehicleResult,
 } from '../lib/acquisitionActions';
-import { calculateAnnualHousingCosts, type HousingRow, type HomeImprovement } from '../lib/housing';
+import { calculateAnnualHousingCosts, calculateRemodelValueIncrease, calculatePoolCost, SOLAR_PANELS_VALUE_INCREASE, type HousingRow, type HomeImprovement } from '../lib/housing';
 import { calculateAnnualVehicleCosts, hasMechanicBenefit, type VehicleRow } from '../lib/vehicles';
-import { checkJobEligibility, checkBikeRestriction, getJobBenefits, type JobRow } from '../lib/jobs';
-import { checkEduEligibility, type EduProgramRow } from '../lib/education';
-import { HIGH_STRESS_THRESHOLD, isPerFamilyMemberAction } from '../lib/actionGuidanceRules';
+import { checkJobEligibility, checkBikeRestriction, continuingEducationNeeded, getJobBenefits, type JobRow } from '../lib/jobs';
+import { checkEduEligibility, checkScholarshipEligibility, type EduProgramRow } from '../lib/education';
+import {
+  HIGH_STRESS_THRESHOLD,
+  COMPATIBILITY_RECOMMENDATION_REASON,
+  compatibilityActionNames,
+} from '../lib/actionGuidanceRules';
 import type { InflationRates } from '../lib/inflation';
 import type { ParentContributions } from '../lib/playerInit';
 import { getCapacityIssues, getHouseholdVehicles, getRequiredActions, type RequiredAction } from '../lib/actionRequirements';
@@ -157,13 +158,14 @@ function buildEligibilityPlayer(player: FullPlayer, currentYear?: number): Playe
     housingOwnerships: p.housingOwnerships.map((h) => ({
       endAge: h.endAge,
       housingName: h.housing.name,
-      improvements: h.improvements as HomeImprovement[],
+      improvements: h.improvements,
     })),
     employments: p.employments.map((e) => ({
       isActive: e.isActive,
       job: { title: e.job.title },
       ptoRemaining: e.ptoRemaining,
       unpaidTimeOffRemaining: e.unpaidTimeOffRemaining,
+      isSeasonal: e.isSeasonal,
     })),
     children: p.children.map((c) => ({
       age: c.age,
@@ -189,6 +191,17 @@ function getFamilySize(player: FullPlayer): number {
   size += player.children.filter((c) => c.age < 18).length;
   return size;
 }
+
+function getSeniorPricing(player: FullPlayer): { seniorCount: number } {
+  const spouseAge = (player.spouse as { age?: number } | null)?.age ?? 0;
+  return {
+    seniorCount: (player.age >= 65 ? 1 : 0) + (player.maritalStatus === 'married' && spouseAge >= 65 ? 1 : 0),
+  };
+}
+
+const GRANDKID_ACTIONS = ['Spend Time with Grandkids', 'Spend Money on Grandkids'];
+const GRANDKID_HEALTH_CAP = 10;
+const TAXABLE_INCOME_ACTIONS = new Set(['Tutor', 'Babysit', 'Be a Lifeguard', 'Teach Summer Courses']);
 
 function getActiveJobTitles(player: FullPlayer): string[] {
   return player.employments.filter((e) => e.isActive).map((e) => e.job.title);
@@ -261,7 +274,9 @@ function calculateHealthDelta(
   const effects = effectsOverride ?? ((action.effects ?? {}) as Record<string, unknown>);
   let temporary = 0;
   let permanent = 0;
-  if (typeof effects.health === 'number') permanent += effects.health;
+  if (typeof effects.health === 'number') temporary += effects.health;
+  if (typeof effects.healthTemp === 'number') temporary += effects.healthTemp;
+  if (typeof effects.healthPerm === 'number') permanent += effects.healthPerm;
   if (typeof effects.healthPerBlock === 'number') temporary += effects.healthPerBlock * timeBlocks;
   return { temporary, permanent };
 }
@@ -285,7 +300,7 @@ function calculateAttributeGains(
   action: ActionRow,
   timeBlocks: number,
   effectsOverride?: Record<string, unknown>,
-  player?: FullPlayer,
+  children: { age: number }[] = [],
 ): { skills: Record<string, number>; traits: Record<string, number> } {
   const effects = effectsOverride ?? ((action.effects ?? {}) as Record<string, unknown>);
   const skills: Record<string, number> = {};
@@ -297,33 +312,12 @@ function calculateAttributeGains(
     'patience', 'caution', 'sociability', 'stressTolerance', 'goodWithKids', 'physicalAbility', 'communication',
   ];
 
-  // Handle program-based skill gains for schoolwork actions
-  if (effects.skillGains === 'program' && player) {
-    const activeEducation = player.educations.find((e) => e.isActive && !e.graduated);
-    if (activeEducation) {
-      const programSkills = activeEducation.program.skillGains as { automatic?: Record<string, number>; major?: Record<string, number> } | null;
-      if (programSkills) {
-        // Automatic skills (everyone gets these)
-        if (programSkills.automatic) {
-          for (const [key, val] of Object.entries(programSkills.automatic)) {
-            if (SKILL_KEYS.includes(key) && typeof val === 'number') {
-              skills[key] = (skills[key] ?? 0) + val * timeBlocks;
-            }
-          }
-        }
-        // Major skills (from chosen field of study)
-        if (programSkills.major) {
-          for (const [key, val] of Object.entries(programSkills.major)) {
-            if (SKILL_KEYS.includes(key) && typeof val === 'number') {
-              skills[key] = (skills[key] ?? 0) + val * timeBlocks;
-            }
-          }
-        }
-      }
-    }
-  }
-
   for (const [key, val] of Object.entries(effects)) {
+    const kidBonus = /^goodWithKidsIfKidsUnder(\d+)(PerTrip)?$/.exec(key);
+    if (kidBonus && typeof val === 'number' && children.some(({ age }) => age < Number(kidBonus[1]))) {
+      const flat = kidBonus[2] || ['Go to the Zoo', 'Go to the Aquarium', 'Go Kayaking'].includes(action.name);
+      traits.goodWithKids = (traits.goodWithKids ?? 0) + val * (flat ? 1 : timeBlocks);
+    }
     const perBlockMatch = key.match(/^(\w+)PerBlock$/);
     if (perBlockMatch) {
       const attr = perBlockMatch[1]!;
@@ -352,6 +346,9 @@ function resolveCartItemBlocks(
   action: ActionRow,
   item: { timeBlocks: number; ptoBlocks?: number; unpaidBlocks?: number; schoolBreakBlocks?: number; selectedOption?: string },
 ): ActionBlockSplit {
+  if (action.name === GET_TRANSPORT_ACTION && action.maxTimeBlocks === 0) {
+    return { activityBlocks: 0, ptoBlocks: 0, unpaidBlocks: 0, schoolBreakBlocks: 0 };
+  }
   const opt = getSelectedOption(action, item.selectedOption);
   const ptoBlocks = item.ptoBlocks ?? 0;
   const unpaidBlocks = item.unpaidBlocks ?? 0;
@@ -381,9 +378,81 @@ function resolveCartItemCost(
   item: { selectedOption?: string },
   costInput: Omit<Parameters<typeof calculateActionCost>[0], 'action'>,
 ): number {
+  if (action.name === 'Remodel Home' || action.name === 'Donate to Charity') return readDollarAmount(item.selectedOption) ?? 0;
+  if (action.name === 'Spend Money on Grandkids') {
+    const count = (action.effects as { grandchildCount?: number } | null)?.grandchildCount ?? 0;
+    return count * (readDollarAmount(item.selectedOption) ?? 0);
+  }
+  if (action.name === 'Adopt a Pet') return item.selectedOption === 'small' || item.selectedOption === 'large' ? PET_ADOPTION_FEES[item.selectedOption] : 0;
   const opt = getSelectedOption(action, item.selectedOption);
   if (opt?.cost !== undefined) return Math.round(opt.cost);
   return calculateActionCost({ action, ...costInput });
+}
+
+function quotePublicTransit(action: ActionRow, type?: string): ActionRow {
+  return action.name === GET_TRANSPORT_ACTION && type === 'public_transit'
+    ? { ...action, minTimeBlocks: 0, maxTimeBlocks: 0, timeBlockIncrement: null,
+      effects: { ...(action.effects as Record<string, unknown>), stress: 0 } }
+    : action;
+}
+
+function readDollarAmount(value?: string): number | null {
+  const amount = Number(value);
+  return value && /^\d+$/.test(value) && Number.isSafeInteger(amount) && amount > 0 && amount <= 2_147_483_647 ? amount : null;
+}
+
+function validateActionPurchase(action: ActionRow, selectedOption: string | undefined, player: FullPlayer): string | null {
+  if (action.name === 'Donate to Charity' && !readDollarAmount(selectedOption)) return 'Enter a positive whole-dollar donation.';
+  if (action.name === 'Spend Money on Grandkids') {
+    const amount = readDollarAmount(selectedOption) ?? 0;
+    const count = (action.effects as { grandchildCount?: number } | null)?.grandchildCount ?? 0;
+    return amount >= 20 && count > 0 && amount * count <= 2_147_483_647
+      ? null : 'Enter at least $20 per grandchild, within the maximum total cost.';
+  }
+  if (!['Install a Pool', 'Install Solar Panels', 'Remodel Home'].includes(action.name)) return null;
+  const home = player.housingOwnerships.find((h) => h.endAge === null);
+  if (!home || home.isRental) return 'Home improvements require an owned home.';
+  if (action.name === 'Remodel Home' && !readDollarAmount(selectedOption)) return 'Enter a positive whole-dollar remodel amount.';
+  return null;
+}
+
+const EDUCATION_CHECKOUT = ['Pursue Education', 'Change Major', 'Drop Out of School', 'Change School Full-Time/Part-Time', 'Apply for Scholarships'];
+const CHILDCARE_PLANS = ['none', 'year_ft', 'year_pt', 'year_pt_summer_ft', 'summer_ft', 'summer_pt'];
+
+function quotePlayerAction(action: ActionRow, player: FullPlayer): ActionRow {
+  if (action.name === 'Travel Locally') return { ...action, costFormula: 'per_person', minTimeBlocks: 2, maxTimeBlocks: 2 };
+  if (action.name === 'Travel Domestically' || action.name === 'Travel Internationally') {
+    const effects = (action.effects ?? {}) as Record<string, unknown>;
+    const boarding = (effects.petBoarding ?? {}) as { smallPet?: number; largePet?: number };
+    const tripSurcharge = player.pets.reduce((cost, pet) => !pet.isAlive ? cost : cost +
+      (pet.type === 'large' ? boarding.largePet ?? 0 : boarding.smallPet ?? 0), 0);
+    return { ...action, effects: { ...effects, tripSurcharge } };
+  }
+  if (action.name === 'Do Continuing Education') {
+    const jobs = [...new Map(player.employments.map((entry) => [entry.jobId, entry.job])).values()];
+    const options = jobs.flatMap((job) => {
+      const timeBlocks = continuingEducationNeeded(job, player);
+      return timeBlocks ? [{ value: job.id, label: `${job.title} (${timeBlocks} blocks)`, timeBlocks, cost: action.cost * timeBlocks }] : [];
+    });
+    return { ...action, userInput: { type: 'dropdown', label: 'Former job', options } };
+  }
+  if (['Spend Time with Grandkids', 'Spend Money on Grandkids'].includes(action.name)) {
+    const grandchildCount = player.children.reduce((sum, child) => sum + child.childrenCount, 0);
+    const effects: Record<string, unknown> = { ...(action.effects as Record<string, unknown>), grandchildCount, lemonsPerBlock: grandchildCount };
+    if (!player.children.some((child) => child.age < 18)) delete effects.goodWithKidsPerBlock;
+    return { ...action, effects, ...(action.name === 'Spend Money on Grandkids' ? { minTimeBlocks: 1, maxTimeBlocks: 60 } : {}) };
+  }
+  if (action.name === 'Apply to Adopt Child') return { ...action, userInput: { type: 'dropdown', label: 'Child age group',
+    options: ['0-2', '3-9', '10-17'].map((age) => ({ value: age, label: `Ages ${age}` })),
+  } };
+  if (action.name === 'Adopt a Pet') return { ...action, userInput: { type: 'dropdown', label: 'Pet size', options: [
+    { value: 'small', label: 'Small pet', cost: PET_ADOPTION_FEES.small },
+    { value: 'large', label: 'Large pet', cost: PET_ADOPTION_FEES.large },
+  ] } };
+  if (action.name === 'Put Pet Up for Adoption') return { ...action, userInput: { type: 'dropdown', label: 'Choose your pet',
+    options: player.pets.filter((pet) => pet.isAlive).map((pet, i) => ({ value: pet.id, label: `Pet ${i + 1}: ${pet.type}, age ${pet.age}` })),
+  } };
+  return quoteAcademicAction(action, player.educations.find((edu) => edu.isActive && !edu.graduated));
 }
 
 // ─── Validation Schemas ───────────────────────────────────────────────────────
@@ -498,7 +567,7 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
     const homeValueContext = getHomeValueContext(player);
 
     const divorce = await getDivorceQuote(player, currentYear);
-    let actions = allActions.map((a) => quoteDivorceAction(priceActionForYear(a, currentYear), divorce));
+    let actions = allActions.map((a) => quotePlayerAction(quoteDivorceAction(priceActionForYear(a, currentYear), divorce), player));
 
     if (category) {
       actions = actions.filter((a) => (a.category as string[]).includes(category));
@@ -540,6 +609,7 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
           action: a,
           timeBlocks: a.minTimeBlocks,
           familySize,
+          ...getSeniorPricing(player),
           playerAge: player.age,
           playerJobTitles: jobTitles,
           hasInsurance: player.hasHealthInsurance,
@@ -582,6 +652,7 @@ router.get('/', authorize, async (req: Request, res: Response): Promise<void> =>
         action: a,
         timeBlocks: a.minTimeBlocks,
         familySize,
+        ...getSeniorPricing(player),
         playerAge: player.age,
         playerJobTitles: jobTitles,
         hasInsurance: player.hasHealthInsurance,
@@ -668,13 +739,14 @@ router.get('/search', authorize, async (req: Request, res: Response): Promise<vo
 
         const divorce = await getDivorceQuote(player, sessionForYear?.currentYear ?? 0);
         const annotated = actions.map((row) => {
-           const a = quoteDivorceAction(priceActionForYear(row, sessionForYear?.currentYear ?? 0), divorce);
+            const a = quotePlayerAction(quoteDivorceAction(priceActionForYear(row, sessionForYear?.currentYear ?? 0), divorce), player);
           const eligResult = a.name === DIVORCE_ACTION && divorce.reason
             ? { eligible: false, reasons: [divorce.reason] } : checkCheckoutEligibility(a, player, eligPlayer);
           const cost = calculateActionCost({
             action: a,
             timeBlocks: a.minTimeBlocks,
             familySize,
+            ...getSeniorPricing(player),
             playerAge: player.age,
             playerJobTitles: jobTitles,
             hasInsurance: player.hasHealthInsurance,
@@ -742,7 +814,8 @@ async function validateCart(req: Request, res: Response): Promise<void> {
       });
       const currentYear = session?.currentYear ?? 0;
       const divorce = await getDivorceQuote(player, currentYear);
-      const actions = (dbActions as unknown as ActionRow[]).map((a) => quoteDivorceAction(priceActionForYear(a, currentYear), divorce));
+      const actions = (dbActions as unknown as ActionRow[]).map((a) => quotePlayerAction(quoteDivorceAction(priceActionForYear(a, currentYear), divorce), player));
+      const vehicleTypes = new Map((await prisma.vehicle.findMany({ where: { id: { in: Object.values(selectedVehicleIds ?? {}) } }, select: { id: true, type: true } })).map((v) => [v.id, v.type]));
       const cheapestRentAnnual = await getCheapestRentAnnual();
       const couchYears = (player as unknown as { couchSurfYearsUsed?: number }).couchSurfYearsUsed ?? 0;
 
@@ -752,13 +825,20 @@ async function validateCart(req: Request, res: Response): Promise<void> {
       const hasBike = playerHasBike(player);
       const homeValueContext = getHomeValueContext(player);
       const timeBudget = await getActionTimeBudget(player, currentYear);
-      const availableTimeBlocks = timeBudget.activityBlocks;
+      let availableTimeBlocks = timeBudget.activityBlocks;
+      const cartActionNamesForTime = actionIds.map((id) => actions.find((candidate) => candidate.id === id)?.name);
+      if (cartActionNamesForTime.includes(INTERNSHIP_ACTION) && !player.didInternshipThisYear) {
+        availableTimeBlocks += Math.min(timeBudget.breakdown.work, internshipWorkBlocks(player.employments));
+      }
+      availableTimeBlocks += Math.min(timeBudget.breakdown.sleep,
+        cartActionNamesForTime.filter((name) => name === STAY_UP_LATE).length);
       // Affordability is based on actual cash on hand, not projected future income —
       // otherwise checkout could succeed and drive the player's real balance negative.
       const availableMoney = player.money;
       let totalTimeBlocks = 0;
       let totalPtoBlocks = 0;
       let totalUnpaid = 0;
+      let mentalHealthUnpaid = 0;
       let totalBreak = 0;
       let totalCost = 0;
       const errors: string[] = [];
@@ -768,7 +848,8 @@ async function validateCart(req: Request, res: Response): Promise<void> {
       const upgradeNames = new Set([...requiredActions, ...getBirthUpgradeAdvice(player, currentYear)].map((action) => action.actionName));
 
       for (const actionId of actionIds) {
-        const action = actions.find((a) => a.id === actionId);
+        const listedAction = actions.find((a) => a.id === actionId);
+        const action = listedAction && quotePublicTransit(listedAction, vehicleTypes.get(selectedVehicleIds?.[actionId] ?? ''));
         if (!action) {
           errors.push(`Action ${actionId} not found`);
           continue;
@@ -780,8 +861,11 @@ async function validateCart(req: Request, res: Response): Promise<void> {
           errors.push(divorce.reason ?? 'Divorce can only be scheduled once.');
         }
         const selectedOption = selectedOptions?.[actionId];
+        const improvementError = validateActionPurchase(action, selectedOption, player);
+        if (improvementError) errors.push(improvementError);
+        if (qty > 1 && ['Install a Pool', 'Install Solar Panels'].includes(action.name)) errors.push(`${action.name}: only one installation is allowed.`);
         const line = {
-          timeBlocks: activityBlocks?.[actionId] ?? action.minTimeBlocks, ptoBlocks: ptoBlocks?.[actionId],
+          timeBlocks: action.name === GET_TRANSPORT_ACTION && action.maxTimeBlocks === 0 ? 0 : activityBlocks?.[actionId] ?? action.minTimeBlocks, ptoBlocks: ptoBlocks?.[actionId],
           unpaidBlocks: unpaidBlocks?.[actionId], schoolBreakBlocks: schoolBreakBlocks?.[actionId], selectedOption,
         };
         const instances = totalAllocations ? expandCheckoutBlocks({ ...line, quantity: qty }) : [line];
@@ -791,6 +875,7 @@ async function validateCart(req: Request, res: Response): Promise<void> {
           const multiplier = totalAllocations ? 1 : qty;
           totalPtoBlocks += split.ptoBlocks * multiplier;
           totalUnpaid += split.unpaidBlocks * multiplier;
+          if (action.name === MENTAL_HEALTH_DAY) mentalHealthUnpaid += split.unpaidBlocks * multiplier;
           totalBreak += split.schoolBreakBlocks * multiplier;
           totalTimeBlocks += split.activityBlocks * multiplier;
           errors.push(...validateItemBlocks(action, eligPlayer, split, selectedOption));
@@ -859,6 +944,7 @@ async function validateCart(req: Request, res: Response): Promise<void> {
         const cost = resolveCartItemCost(action, { selectedOption }, {
           timeBlocks: totalBlocks(splits[0]),
           familySize,
+          ...getSeniorPricing(player),
           playerAge: player.age,
           playerJobTitles: jobTitles,
           hasInsurance: player.hasHealthInsurance,
@@ -881,6 +967,7 @@ async function validateCart(req: Request, res: Response): Promise<void> {
       }
 
       if (totalUnpaid > timeBudget.unpaidBlocks) errors.push('Not enough unpaid leave for this cart.');
+      if (mentalHealthUnpaid > timeBudget.mentalHealthLeaveBlocks) errors.push('Not enough scheduled work leave for your mental health day.');
       if (totalBreak > timeBudget.schoolBreakBlocks) errors.push('Not enough School Break blocks for this cart.');
       const movingBlocks = resolvedHousing.some((r) => r.housing.type === 'couch') ? COUCH_MOVING_BLOCKS : 0;
       if (movingBlocks && totalTimeBlocks + totalBreak + reservedBlocks + movingBlocks > availableTimeBlocks + timeBudget.schoolBreakBlocks) {
@@ -932,7 +1019,7 @@ async function validateCart(req: Request, res: Response): Promise<void> {
         valid: errors.length === 0,
         totalTimeBlocks,
         availableTimeBlocks,
-        totalCost,
+        totalCost: upFront,
         availableMoney,
         errors,
         requiredActions,
@@ -1038,6 +1125,23 @@ function getBirthUpgradeAdvice(player: FullPlayer, currentYear: number) {
 }
 
 function checkCheckoutEligibility(action: ActionRow, player: FullPlayer, eligibility: PlayerForEligibility) {
+  if (action.name === INTERNSHIP_ACTION && player.didInternshipThisYear) return { eligible: false, reasons: ['You already completed an internship this year.'] };
+  if ((action.effects as { noProgramTimeQuote?: boolean } | null)?.noProgramTimeQuote) {
+    return { eligible: false, reasons: ['This coursework is not offered in your program.'] };
+  }
+  if (action.name === 'Find Love' && (player.maritalStatus === 'married' || player.pendingMarriage)) {
+    return { eligible: false, reasons: ['You are already married or have a wedding scheduled.'] };
+  }
+  if (action.name === 'Do Continuing Education' && !(action.userInput as { options?: unknown[] } | null)?.options?.length) {
+    return { eligible: false, reasons: ['No former jobs currently require continuing education.'] };
+  }
+  if (action.name === 'Study Abroad') {
+    const activeBachelors = player.educations.find((edu) => edu.isActive && !edu.graduated && edu.program.type === 'bachelors');
+    const reasons: string[] = [];
+    if ((eligibility.traits.organization ?? 0) < 60) reasons.push('Requires organization >= 60');
+    if (activeBachelors?.startAge === player.age) reasons.push('Cannot study abroad in your first year of a bachelor’s program');
+    if (reasons.length) return { eligible: false, reasons };
+  }
   if (action.name === TRY_FOR_CHILD_ACTION) {
     const reason = player.maritalStatus !== 'married' ? 'You must be married to try for a child.'
       : player.age > 45 ? 'You must be 45 or younger to try for a child.'
@@ -1080,8 +1184,10 @@ router.get('/recommended', authorize, async (req: Request, res: Response): Promi
       if (actions.length) recs.push({ id, label, reason, actionNames: actions.map((action) => action.name) });
     };
 
-    if (player.educations.some((education) => education.isActive && !education.graduated)) {
-      recommend('schoolwork', 'Academic Actions', 'Build skills and make progress while enrolled.',
+    const enrollment = player.educations.find((education) => education.isActive && !education.graduated);
+    if (enrollment) {
+      const target = academicBlockTarget(enrollment.program.type, enrollment.isPartTime, eligibility.traits.perseverance ?? 0, eligibility.traits.organization ?? 0);
+      recommend('schoolwork', 'Academic Actions', `Spend ${target} academic blocks this year for your full program skill and trait gains.`,
         eligible.filter((action) => (action.category as string[]).includes('schoolwork')));
     }
 
@@ -1118,9 +1224,43 @@ router.get('/recommended', authorize, async (req: Request, res: Response): Promi
 
     if (player.maritalStatus === 'married') {
       const compatibility = await prisma.marriageCompatibility.findUnique({ where: { playerId: player.id } });
-      if (compatibility && Object.keys((compatibility.yearlyScores ?? {}) as object).length && compatibility.currentScore <= 5) {
-        recommend('family', 'Family Activities', `Compatibility is ${compatibility.currentScore}. Spend time together.`,
-          eligible.filter(isPerFamilyMemberAction));
+      const warningDeadline = compatibility?.divorceWarningDeadlineYear;
+      const warningActive = warningDeadline !== null && warningDeadline !== undefined && warningDeadline >= currentYear;
+      if (compatibility && warningActive) {
+        const lowFactors = Array.isArray(compatibility.lastScoreLowFactors)
+          ? compatibility.lastScoreLowFactors.filter((factor): factor is string => typeof factor === 'string')
+          : [];
+        const actionNames = compatibilityActionNames(lowFactors, eligible);
+        const eligibleNames = new Set(eligible.map((action) => action.name));
+
+        if (lowFactors.includes('debt')) {
+          const financialOptions = await findFinancialOptions(
+            player,
+            currentYear,
+            (session?.inflationRates as unknown as InflationRates[]) ?? [],
+          );
+          for (const name of financialOptions) {
+            if (eligibleNames.has(name)) actionNames.push(name);
+          }
+        }
+
+        const uniqueActionNames = [...new Set(actionNames)];
+        if (uniqueActionNames.length) {
+          recs.push({
+            id: 'compatibility',
+            label: 'Improve Compatibility',
+            reason: COMPATIBILITY_RECOMMENDATION_REASON,
+            actionNames: uniqueActionNames,
+          });
+        } else if (lowFactors.includes('debt')) {
+          recs.push({
+            id: 'compatibility',
+            label: 'Improve Compatibility',
+            reason: COMPATIBILITY_RECOMMENDATION_REASON,
+            actionNames: [],
+            to: '/finances',
+          });
+        }
       }
     }
 
@@ -1196,7 +1336,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         return;
       }
       const timeBudget = await getActionTimeBudget(player, currentYear);
-      const availableTimeBlocks = timeBudget.activityBlocks;
+      let availableTimeBlocks = timeBudget.activityBlocks;
       // Affordability is based on actual cash on hand, not projected future income —
       // otherwise checkout could succeed and drive the player's real balance negative.
       const availableMoney = player.money;
@@ -1206,10 +1346,29 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       const actionIds = cartItems.map((c) => c.actionId);
       const dbActions = await prisma.action.findMany({ where: { id: { in: actionIds } } });
       const divorce = await getDivorceQuote(player, currentYear);
+      const activeEducation = player.educations.find((edu) => edu.isActive && !edu.graduated);
       const actionMap = new Map(
-        (dbActions as unknown as ActionRow[]).map((a) => [a.id, quoteDivorceAction(priceActionForYear(a, currentYear), divorce)]),
+        (dbActions as unknown as ActionRow[]).map((a) => [a.id, quotePlayerAction(quoteDivorceAction(priceActionForYear(a, currentYear), divorce), player)]),
       );
-      const educationItems = cartItems.filter((item) => ['Pursue Education', 'Change Major'].includes(actionMap.get(item.actionId)?.name ?? ''));
+      const selectedVehicleIds = [...new Set(cartItems.map((item) => item.selectedVehicleId).filter((id): id is string => typeof id === 'string'))];
+      if (selectedVehicleIds.length) {
+        const vehicles = await prisma.vehicle.findMany({ where: { id: { in: selectedVehicleIds } }, select: { id: true, type: true } });
+        const vehicleTypes = new Map(vehicles.map((vehicle) => [vehicle.id, vehicle.type]));
+        for (const item of cartItems) {
+          const action = actionMap.get(item.actionId);
+          if (action && item.selectedVehicleId) {
+            actionMap.set(item.actionId, quotePublicTransit(action, vehicleTypes.get(item.selectedVehicleId)));
+          }
+        }
+      }
+      const educationItems = cartItems.filter((item) => EDUCATION_CHECKOUT.includes(actionMap.get(item.actionId)?.name ?? ''));
+      const educationAction = actionMap.get(educationItems[0]?.actionId ?? '')?.name;
+      const scholarshipRecords = (activeEducation?.scholarships as { year: number; amount: number }[] | null) ?? [];
+      let scholarshipAmount: number | undefined;
+      let childcarePlan: string | undefined;
+      let continuingEducation: { id: string; blocks: number } | undefined;
+      let petToAdopt: { size: PetSize; deathAgeMin: number; deathAgeMax: number } | undefined;
+      let petToRelease: string | undefined;
       let educationChange: ReturnType<typeof prepareEducationChange> | undefined;
       const schedulesDivorce = dbActions.some((a) => a.name === DIVORCE_ACTION);
       const divorceItem = cartItems.find((item) => actionMap.get(item.actionId)?.name === DIVORCE_ACTION);
@@ -1229,13 +1388,21 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       }
       if (educationItems.length > 1 || (educationItems.length && cartItems.length !== 1)) {
         validationErrors.push('Check out education changes separately.');
-      } else if (educationItems.length === 1) {
+      } else if (educationAction === 'Pursue Education' || educationAction === 'Change Major') {
         const item = educationItems[0];
         const program = item.educationProgramId ? await prisma.educationProgram.findUnique({ where: { id: item.educationProgramId } }) : null;
         if (!program) validationErrors.push('Select an education program.');
         else {
           educationChange = prepareEducationChange(player, program as unknown as EduProgramRow, actionMap.get(item.actionId)?.name === 'Change Major', item.educationPartTime);
           if (educationChange.error) validationErrors.push(educationChange.error);
+        }
+      } else if (educationAction) {
+        if (!activeEducation) validationErrors.push('You are not currently enrolled in a program.');
+        else if (educationAction === 'Change School Full-Time/Part-Time' && !activeEducation.isPartTime && !activeEducation.program.partTimeAllowed) {
+          validationErrors.push('This program does not offer part-time enrollment.');
+        } else if (educationAction === 'Apply for Scholarships') {
+          if (scholarshipRecords.some((award) => award.year === currentYear)) validationErrors.push('You have already applied for scholarships this year.');
+          else scholarshipAmount = checkScholarshipEligibility(eligPlayer.skills, eligPlayer.traits);
         }
       }
       if (schedulesDivorce && divorce.reason) validationErrors.push(divorce.reason);
@@ -1244,6 +1411,8 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       let totalUnpaid = 0;
       let totalBreak = 0;
       let totalCost = 0;
+      let reservedRoleBlocks = 0;
+      let mentalHealthUnpaid = 0;
 
       // Check requested repetitions together with the current year's history.
       const perActionCount = new Map<string, number>();
@@ -1252,9 +1421,22 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       }
       for (const [aid, n] of perActionCount) {
         const action = actionMap.get(aid);
+        if (action?.name === STAY_UP_LATE && n > timeBudget.breakdown.sleep) validationErrors.push('You have no more sleep blocks to trade.');
         const needsUpgrade = action && isAcquisitionAction(action.name) && upgradeNames.has(action.name);
         const freqError = action && checkFrequencyLimit(action, needsUpgrade ? null : historyMap.get(aid) ?? null, n);
         if (freqError) validationErrors.push(freqError);
+        if (n > 1 && action && ['Install a Pool', 'Install Solar Panels'].includes(action.name)) validationErrors.push(`${action.name}: only one installation is allowed.`);
+      }
+      const checkoutNames = cartItems.map(({ actionId }) => actionMap.get(actionId)?.name);
+      const doesInternship = checkoutNames.includes(INTERNSHIP_ACTION);
+      if (doesInternship && !player.didInternshipThisYear) availableTimeBlocks += Math.min(timeBudget.breakdown.work, internshipWorkBlocks(player.employments));
+      const lateNights = checkoutNames.filter((name) => name === STAY_UP_LATE).length;
+      availableTimeBlocks += Math.min(timeBudget.breakdown.sleep, lateNights);
+      if (checkoutNames.filter((name) => name === 'Self-Publish Book' || name === 'Submit Book to Publisher').length > 1) {
+        validationErrors.push('Check out only one publication attempt per manuscript.');
+      }
+      if (checkoutNames.includes(GET_HOUSING_ACTION) && checkoutNames.some((name) => name === 'Remodel Home' || name === 'Install a Pool' || name === 'Install Solar Panels')) {
+        validationErrors.push('Check out your move before improving your home.');
       }
 
       // Total PTO available across all active employments
@@ -1276,11 +1458,49 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         }
 
         const userInput = action.userInput as { options?: Array<{ value: string }> } | null;
+        if (action.name === 'Do Continuing Education') {
+          const option = getSelectedOption(action, item.selectedOption);
+          const formerJob = player.employments.filter((entry) => entry.jobId === item.selectedOption && entry.endAge !== null)
+            .sort((a, b) => b.endAge! - a.endAge!)[0];
+          if (cartItems.length !== 1 || !option?.timeBlocks || !formerJob) validationErrors.push('Select a former job and check out separately.');
+          else continuingEducation = { id: formerJob.id, blocks: option.timeBlocks };
+        }
+        const improvementError = validateActionPurchase(action, item.selectedOption, player);
+        if (improvementError) validationErrors.push(improvementError);
+        if (action.name === 'Get Childcare') {
+          if (cartItems.length !== 1 || !item.selectedOption || !CHILDCARE_PLANS.includes(item.selectedOption) || !player.children.some((c) => c.age < 13)) {
+            validationErrors.push('Select a childcare plan for an eligible child and check out separately.');
+          } else childcarePlan = item.selectedOption;
+        }
+        if (action.name === 'Adopt a Pet') {
+          const size = item.selectedOption;
+          const home = player.housingOwnerships.find((ownership) => ownership.endAge === null);
+          if (cartItems.length !== 1 || (size !== 'small' && size !== 'large') || !home) {
+            validationErrors.push('Select a pet size and check out separately. You must have housing.');
+          } else {
+            const pets = player.pets.filter((pet) => pet.isAlive);
+            const result = adoptPet({ size, playerMoney: player.money, housingLimits: home.housing,
+              currentSmallPets: pets.filter((pet) => pet.type === 'small').length,
+              currentLargePets: pets.filter((pet) => pet.type === 'large').length });
+            if (!result.canAdopt) validationErrors.push(result.reason ?? 'You cannot adopt this pet.');
+            else petToAdopt = { size, deathAgeMin: result.deathAgeMin, deathAgeMax: result.deathAgeMax };
+          }
+        }
+        if (action.name === 'Put Pet Up for Adoption') {
+          const pet = player.pets.find((pet) => pet.id === item.selectedOption && pet.isAlive);
+          if (cartItems.length !== 1 || !pet) validationErrors.push('Select one of your living pets and check out separately.');
+          else petToRelease = pet.id;
+        }
+        if (action.name === 'Find a Job') validationErrors.push('Choose and apply for a job from the Jobs page.');
+        if (action.name === 'Find Love') validationErrors.push('Open the dating action to choose a match or pass.');
+        if (action.name === 'Apply to Adopt Child') validationErrors.push('Submit an adoption application through the family action.');
         if (userInput?.options?.length && !getSelectedOption(action, item.selectedOption)) {
           validationErrors.push(`${action.name}: a plan must be selected`);
         }
 
         const split = resolveCartItemBlocks(action, item);
+        const success = resolveActionEffects(action, item.selectedOption).success as { timeBlocks?: number } | undefined;
+        reservedRoleBlocks += Math.max(0, (success?.timeBlocks ?? 0) - totalBlocks(split));
         const totalItemBlocks = totalBlocks(split);
 
         validationErrors.push(...validateItemBlocks(action, eligPlayer, split, item.selectedOption));
@@ -1288,10 +1508,12 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         totalTimeBlocks += split.activityBlocks;
         totalPtoBlocks += split.ptoBlocks;
         totalUnpaid += split.unpaidBlocks;
+        if (action.name === MENTAL_HEALTH_DAY) mentalHealthUnpaid += split.unpaidBlocks;
         totalBreak += split.schoolBreakBlocks;
         totalCost += resolveCartItemCost(action, item, {
           timeBlocks: totalItemBlocks,
           familySize,
+          ...getSeniorPricing(player),
           playerAge: player.age,
           playerJobTitles: jobTitles,
           hasInsurance: player.hasHealthInsurance,
@@ -1306,8 +1528,13 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       );
       const unmetRequired = requiredActions.filter((r) => !cartActionNames.has(r.actionName));
       const reservedBlocks = unmetRequired.reduce((s, r) => s + r.blocks, 0);
+      if (reservedRoleBlocks && (totalTimeBlocks + reservedRoleBlocks > availableTimeBlocks ||
+        totalTimeBlocks + totalBreak + reservedBlocks + reservedRoleBlocks > availableTimeBlocks + timeBudget.schoolBreakBlocks)) {
+        validationErrors.push(`Keep ${reservedRoleBlocks} extra activity blocks available in case you land the role.`);
+      }
 
       if (totalUnpaid > timeBudget.unpaidBlocks) validationErrors.push('Not enough unpaid leave for this checkout.');
+      if (mentalHealthUnpaid > timeBudget.mentalHealthLeaveBlocks) validationErrors.push('Not enough scheduled work leave for your mental health day.');
       if (totalBreak > timeBudget.schoolBreakBlocks) validationErrors.push('Not enough School Break blocks for this checkout.');
       if (totalTimeBlocks > availableTimeBlocks || totalTimeBlocks + totalBreak + reservedBlocks > availableTimeBlocks + timeBudget.schoolBreakBlocks) {
         validationErrors.push(
@@ -1414,6 +1641,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       let incomeEarned = 0;
       let goodDeedsCompleted = 0;
       const lemonsByItem: number[] = [];
+      const taxableIncomeByItem: number[] = [];
       let healthDeltaTemp = 0;
       let healthDeltaPerm = 0;
       let stressDelta = [...housingResolved.values()].some((r) => r.housing.type === 'couch') ? COUCH_STRESS : 0;
@@ -1430,13 +1658,24 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       
       // Home improvements tracking
       const activeHousing = player.housingOwnerships.find((h) => h.endAge === null);
-      let newImprovements: HomeImprovement[] = activeHousing ? (activeHousing.improvements as HomeImprovement[] || []) : [];
+      const newImprovements: HomeImprovement[] = [];
 
       // Compute all deltas before the transaction
+      const roleBlocksByItem: number[] = [];
+      const deedActions = new Set<string>();
+      const grandkidActions = await prisma.action.findMany({
+        where: { name: { in: GRANDKID_ACTIONS } }, select: { id: true },
+      });
+      const grandkidHistory = grandkidActions.length ? await prisma.actionHistory.findMany({
+        where: { playerId: player.id, year: currentYear, actionId: { in: grandkidActions.map(({ id }) => id) } },
+        select: { totalTimeBlocks: true },
+      }) : [];
+      let grandkidHealthRemaining = Math.max(0, GRANDKID_HEALTH_CAP -
+        grandkidHistory.reduce((sum, row) => sum + row.totalTimeBlocks, 0));
       for (const item of cartItems) {
         const action = actionMap.get(item.actionId)!;
         const split = resolveCartItemBlocks(action, item);
-        const tb = totalBlocks(split);
+        const auditionBlocks = totalBlocks(split);
         
         // Handle conditional actions (actor auditions with success/failure)
         const baseEffects = resolveActionEffects(action, item.selectedOption);
@@ -1446,29 +1685,55 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         let actionSucceeded = true;
         
         if (hasConditionalLogic) {
+          const auditionEffects = action.name === 'Audition for Commercials' && !baseEffects.successChance
+            ? { ...baseEffects, successChance: { inputs: [], tiers: [{ chance: calculateAuditionSuccessChance(
+              eligPlayer.traits.bravery ?? 0, eligPlayer.traits.charisma ?? 0, eligPlayer.traits.creativity ?? 0,
+              newActingProgress?.hasAgent ?? false,
+            ) }] } } : baseEffects;
           const [success, conditionalEffects] = rollConditionalAction(
-            { ...action, effects: baseEffects },
+            { ...action, effects: auditionEffects },
             eligPlayer.skills,
             eligPlayer.traits,
           );
           actionSucceeded = success;
           itemEffects = conditionalEffects;
         }
+        const roleBlocks = hasConditionalLogic && typeof itemEffects.timeBlocks === 'number'
+          ? Math.max(0, itemEffects.timeBlocks - auditionBlocks) : 0;
+        roleBlocksByItem.push(roleBlocks);
+        totalTimeBlocks += roleBlocks;
+        const tb = auditionBlocks + roleBlocks;
         
-        const pay = actionPay(itemEffects, eligPlayer.skills, eligPlayer.traits, jobTitles);
+        const criteria = itemEffects.publishCriteria as { writing: number; creativity: number } | undefined;
+        const publisherAccepted = action.name === 'Submit Book to Publisher' && !!criteria &&
+          (eligPlayer.skills.writing ?? 0) > criteria.writing && (eligPlayer.traits.creativity ?? 0) > criteria.creativity;
+        const pay = action.name === 'Submit Book to Publisher' && !publisherAccepted
+          ? { flat: 0, perBlock: 0 }
+          : actionPay(itemEffects, eligPlayer.skills, eligPlayer.traits, jobTitles);
         incomeEarned += pay.flat + pay.perBlock * tb;
+        taxableIncomeByItem.push(TAXABLE_INCOME_ACTIONS.has(action.name) ? pay.flat + pay.perBlock * tb : 0);
 
         const reward = actionDeedReward(calculateLemonsEarned(action, tb, itemEffects), itemEffects,
           player.goodDeedCount + goodDeedsCompleted);
         totalLemonsEarned += reward.lemons;
         goodDeedsCompleted += reward.goodDeeds;
+        if (reward.goodDeeds && (reward.lemons > 0 || tb > 0)) deedActions.add(action.name);
         lemonsByItem.push(reward.lemons);
-        const { temporary, permanent } = calculateHealthDelta(action, tb, itemEffects);
+        let { temporary, permanent } = calculateHealthDelta(action, tb, itemEffects);
+        if (temporary > 0 && GRANDKID_ACTIONS.includes(action.name)) {
+          const capped = Math.min(temporary, grandkidHealthRemaining);
+          grandkidHealthRemaining -= capped;
+          temporary = capped;
+        }
         healthDeltaTemp += temporary;
         healthDeltaPerm += permanent;
         stressDelta += calculateStressDelta(action, tb, itemEffects, split.ptoBlocks + split.unpaidBlocks);
 
-        const { skills, traits } = calculateAttributeGains(action, tb, itemEffects, player);
+        if (action.name === 'Teach Summer Courses') {
+          const teachingStress = jobTitles.includes('Professor') ? itemEffects.professorStress : itemEffects.teacherStress;
+          if (typeof teachingStress === 'number') stressDelta += teachingStress;
+        }
+        const { skills, traits } = calculateAttributeGains(action, tb, itemEffects, player.children);
         for (const [k, v] of Object.entries(skills)) skillGains[k] = (skillGains[k] ?? 0) + v;
         for (const [k, v] of Object.entries(traits)) traitGains[k] = (traitGains[k] ?? 0) + v;
         
@@ -1478,12 +1743,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         } else if (action.name === 'Self-Publish Book') {
           newWritingProgress = publishBook(newWritingProgress, currentYear, pay.flat);
         } else if (action.name === 'Submit Book to Publisher') {
-          // Check if publisher accepts (writing >= 80 && creativity >= 70)
-          const writing = (player.skills as Record<string, number>).writing ?? 0;
-          const creativity = (player.skills as Record<string, number>).creativity ?? 0;
-          const publishCriteria = itemEffects.publishCriteria as { writing: number; creativity: number } | undefined;
-          
-          if (publishCriteria && writing >= publishCriteria.writing && creativity >= publishCriteria.creativity) {
+          if (publisherAccepted) {
             newWritingProgress = publishBook(newWritingProgress, currentYear, pay.flat);
           }
           // If rejected, no book is published (player can try again or self-publish)
@@ -1499,38 +1759,22 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         }
         
         // Track home improvements
-        if (action.name === 'Install a Pool') {
+        if (activeHousing && ['Install a Pool', 'Install Solar Panels', 'Remodel Home'].includes(action.name)) {
           const cost = resolveCartItemCost(action, item, {
             timeBlocks: tb,
             familySize,
+            ...getSeniorPricing(player),
             playerAge: player.age,
             playerJobTitles: jobTitles,
             hasInsurance: player.hasHealthInsurance,
             hasBike,
             ...homeValueContext,
           });
-          newImprovements = addPool(newImprovements, currentYear, cost);
-        } else if (action.name === 'Install Solar Panels') {
-          const cost = resolveCartItemCost(action, item, {
-            timeBlocks: tb,
-            familySize,
-            playerAge: player.age,
-            playerJobTitles: jobTitles,
-            hasInsurance: player.hasHealthInsurance,
-            hasBike,
-            ...homeValueContext,
-          });
-          newImprovements = addSolarPanels(newImprovements, currentYear, cost);
-        } else if (action.name === 'Remodel Home') {
-          // User enters amount to spend
-          const userInputAmount = item.selectedOption ? parseFloat(item.selectedOption) : 0;
-          if (userInputAmount > 0) {
-            // Value increase is 50-80% of cost
-            const minIncrease = userInputAmount * 0.5;
-            const maxIncrease = userInputAmount * 0.8;
-            const valueIncrease = Math.floor(Math.random() * (maxIncrease - minIncrease + 1)) + minIncrease;
-            newImprovements = addRemodel(newImprovements, currentYear, userInputAmount, valueIncrease);
-          }
+          const type = action.name === 'Install a Pool' ? 'pool' : action.name === 'Install Solar Panels' ? 'solar_panels' : 'remodel';
+          const pool = calculatePoolCost(activeHousing.purchasePrice ?? 0, activeHousing.yearsLived);
+          const valueIncrease = type === 'pool' ? pool.valueIncrease : type === 'solar_panels' ? SOLAR_PANELS_VALUE_INCREASE : calculateRemodelValueIncrease(cost);
+          newImprovements.push({ type, cost, valueIncrease, appliedAge: player.age,
+            ...(type === 'pool' ? { annualMaintenanceCost: Number(itemEffects.annualMaintenance ?? pool.annualMaintenance) } : {}) });
         }
       }
 
@@ -1587,7 +1831,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         );
       }
 
-      await prisma.$transaction(async (tx) => {
+      const deedEvents = await prisma.$transaction(async (tx) => {
         // Lock and compare the player snapshot before committing the checkout.
         // Concurrent checkouts must not both spend the same time or balance.
         const claimed = await tx.player.updateMany({
@@ -1596,14 +1840,33 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         });
         if (claimed.count !== 1) throw new CheckoutConflict();
         if (educationChange?.apply) await educationChange.apply(tx);
+        if (continuingEducation) await tx.employment.update({ where: { id: continuingEducation.id },
+          data: { continuingEducationBlocks: { increment: continuingEducation.blocks } } });
+        if (petToAdopt) {
+          const { size, deathAgeMin, deathAgeMax } = petToAdopt;
+          await tx.pet.create({ data: { playerId: player.id, type: size, age: 0, isAlive: true, deathAgeMin, deathAgeMax } });
+        }
+        if (petToRelease) {
+          const released = await tx.pet.updateMany({ where: { id: petToRelease, playerId: player.id, isAlive: true }, data: { isAlive: false } });
+          if (!released.count) throw new CheckoutConflict();
+        }
+        if (activeEducation && educationAction === 'Drop Out of School') {
+          await tx.education.update({ where: { id: activeEducation.id }, data: { isActive: false, scholarships: [] } });
+        } else if (activeEducation && educationAction === 'Change School Full-Time/Part-Time') {
+          await tx.education.update({ where: { id: activeEducation.id }, data: { isPartTime: !activeEducation.isPartTime } });
+        } else if (activeEducation && scholarshipAmount !== undefined) {
+          await tx.education.update({ where: { id: activeEducation.id }, data: { scholarships: [...scholarshipRecords, { year: currentYear, amount: scholarshipAmount }] } });
+        }
         // Upsert action history for each cart item
         for (const [index, item] of cartItems.entries()) {
           const action = actionMap.get(item.actionId)!;
           const split = resolveCartItemBlocks(action, item);
+          split.activityBlocks += roleBlocksByItem[index];
           const tb = totalBlocks(split);
           const cost = resolveCartItemCost(action, item, {
             timeBlocks: tb,
             familySize,
+            ...getSeniorPricing(player),
             playerAge: player.age,
             playerJobTitles: jobTitles,
             hasInsurance: player.hasHealthInsurance,
@@ -1611,6 +1874,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
             ...homeValueContext,
           });
           const lemons = lemonsByItem[index];
+          const taxableIncome = taxableIncomeByItem[index];
           const familyTimeBlocks = actionTimeBucket(action, familySize).category === 'family' &&
             actionTimeBucket(action).category !== 'family' ? tb : 0;
 
@@ -1632,6 +1896,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
               familyTimeBlocks,
               ...split,
               lemonsEarned: lemons,
+              taxableIncome,
             },
             update: {
               count: { increment: 1 },
@@ -1643,6 +1908,7 @@ export async function executeActions(req: Request, res: Response): Promise<void>
               unpaidBlocks: { increment: split.unpaidBlocks },
               schoolBreakBlocks: { increment: split.schoolBreakBlocks },
               lemonsEarned: { increment: lemons },
+              taxableIncome: { increment: taxableIncome },
             },
           });
         }
@@ -1694,7 +1960,8 @@ export async function executeActions(req: Request, res: Response): Promise<void>
 
         let unpaidRemaining = totalUnpaid;
         let payReduction = 0;
-        for (const emp of player.employments.filter((e) => e.isActive && !e.isSeasonal).sort((a, b) => a.id.localeCompare(b.id))) {
+        for (const emp of player.employments.filter((job) => job.isActive && !job.isSeasonal)
+          .sort((a, b) => Number(canTakeMentalHealthLeave(b)) - Number(canTakeMentalHealthLeave(a)) || a.id.localeCompare(b.id))) {
           const used = Math.min(unpaidRemaining, emp.unpaidTimeOffRemaining);
           if (!used) continue;
           const updated = await tx.employment.updateMany({
@@ -1712,6 +1979,8 @@ export async function executeActions(req: Request, res: Response): Promise<void>
           data: {
             money: { increment: incomeEarned - totalCost },
             unpaidLeavePayReduction: { increment: payReduction },
+            ...(doesInternship ? { didInternshipThisYear: true } : {}),
+            ...(childcarePlan !== undefined ? { childcarePlan } : {}),
             ...(expectedBabies ? { expectedBabies, birthDueYear: currentYear + 1 } : {}),
             ...(schedulesDivorce && !divorce.reason ? {
               divorceEffectiveYear: divorce.effectiveYear,
@@ -1726,9 +1995,9 @@ export async function executeActions(req: Request, res: Response): Promise<void>
             skills: newSkills,
             traits: newTraits,
             certifications: newCertifications as Prisma.InputJsonValue,
-            ...(newWritingProgress ? { writingProgress: newWritingProgress as Prisma.InputJsonValue } : {}),
-            ...(newMusicProgress ? { musicProgress: newMusicProgress as Prisma.InputJsonValue } : {}),
-            ...(newActingProgress ? { actingProgress: newActingProgress as Prisma.InputJsonValue } : {}),
+            ...(newWritingProgress ? { writingProgress: { ...newWritingProgress, books: newWritingProgress.books.map((book) => ({ ...book })) } } : {}),
+            ...(newMusicProgress ? { musicProgress: { ...newMusicProgress, releases: newMusicProgress.releases.map((release) => ({ ...release })) } } : {}),
+            ...(newActingProgress ? { actingProgress: { ...newActingProgress, roles: newActingProgress.roles.map((role) => ({ ...role })) } } : {}),
           } as Parameters<typeof tx.player.update>[0]['data'],
         });
 
@@ -1738,17 +2007,23 @@ export async function executeActions(req: Request, res: Response): Promise<void>
         }
         
         // Update home improvements if any were added
-        if (activeHousing && newImprovements.length > (activeHousing.improvements as HomeImprovement[] || []).length) {
+        if (activeHousing && newImprovements.length) {
           await tx.housingOwnership.update({
             where: { id: activeHousing.id },
-            data: { improvements: newImprovements as Prisma.InputJsonValue },
+            data: { improvements: [...(Array.isArray(activeHousing.improvements) ? activeHousing.improvements : []), ...newImprovements.map((improvement) => ({ ...improvement }))] },
           });
         }
+        const events = [];
+        for (const name of [...deedActions].sort()) events.push(await createActionDeedOpportunity(tx, player.id, currentYear, name));
+        return events;
       });
 
       // ── Broadcast WebSocket events ────────────────────────────────────────
 
       const io = getIO();
+      for (const event of deedEvents) io.to(`game:${gameSessionId}`).except(`player:${player.id}`).emit('goodDeedOpportunity', {
+        fromPlayerId: player.id, cardEventId: event.id,
+      });
       if (triedForChild) {
         await notifyConceptionResult(player.id, (['not_pregnant', 'single', 'twins', 'triplets'] as const)[expectedBabies], io);
       }
@@ -1790,11 +2065,16 @@ export async function executeActions(req: Request, res: Response): Promise<void>
       res.json({
         success: true,
         ...(triedForChild ? { expectedBabies } : {}),
+        ...(scholarshipAmount === undefined ? {} : { message: scholarshipAmount > 0
+          ? `You received a $${scholarshipAmount.toLocaleString()} scholarship. It will apply toward your tuition.`
+          : 'You did not receive a scholarship this year.' }),
         lemonsEarned: totalLemonsEarned,
         pitcherLemons: updatedPitcher?.pitcherCurrentLemons,
         pitcherGoal: updatedPitcher?.pitcherYearlyGoal,
-        healthChange: { temporary: healthDeltaTemp, permanent: healthDeltaPerm },
-        stressChange: stressDelta,
+         healthChange: { temporary: newHealth - player.health - (newMaxHealth - player.maxHealth), permanent: newMaxHealth - player.maxHealth },
+         newHealth,
+         stressChange: newStress - player.stress,
+         newStress,
         skillGains,
         traitGains,
         totalCost,

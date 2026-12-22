@@ -140,6 +140,22 @@ export function calculateTaxes(input: TaxInput): TaxResult {
   };
 }
 
+export const CHARITY_TAX_CREDIT_LIMIT = 1000;
+
+export function applyCharityTaxCredit(taxBeforeCredit: number, donations: number) {
+  const tax = Math.max(0, taxBeforeCredit);
+  const charityTaxCredit = Math.min(
+    CHARITY_TAX_CREDIT_LIMIT,
+    Math.max(0, donations),
+    tax,
+  );
+  return {
+    taxBeforeCredit: tax,
+    charityTaxCredit,
+    taxes: Math.max(0, tax - charityTaxCredit),
+  };
+}
+
 // ─── Default Tax Brackets ─────────────────────────────────────────────────────
 
 /**

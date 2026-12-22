@@ -87,7 +87,7 @@ export async function dealOpeningCards(tx: Prisma.TransactionClient, playerId: s
   if (!player.isAlive || !player.isInitialized || player.yearComplete) return [];
   // Index 0 is a stable unique key for this player's batch. The whole batch is atomic.
   if (await tx.cardEvent.findFirst({ where: openingEventsWhere(playerId, year), select: { id: true } })) return [];
-  const cards = pickOpeningCards((await tx.card.findMany({ where: { id: { not: fallbackCard.id } } })).filter(supportsOpeningEffect), player);
+  const cards = pickOpeningCards((await tx.card.findMany({ where: { id: { not: fallbackCard.id }, frequency: { gt: 0 } } })).filter(supportsOpeningEffect), player);
   if (!cards.length) {
     cards.push(await tx.card.upsert({ where: { id: fallbackCard.id }, create: fallbackCard, update: {} }));
   }

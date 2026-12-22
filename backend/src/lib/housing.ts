@@ -256,6 +256,11 @@ export const SOLAR_PANELS_VALUE_INCREASE = 15000;
 export const SOLAR_PANELS_UTILITY_REDUCTION = 0.6; // 60% reduction
 export const SOLAR_PANELS_LEMONS_PER_YEAR = 2;
 
+export function annualSolarLemons(improvements: { type: string }[]): number {
+  return improvements.some((improvement) => improvement.type === 'solar_panels' || improvement.type === 'solarPanels')
+    ? SOLAR_PANELS_LEMONS_PER_YEAR : 0;
+}
+
 /**
  * Solar panels installation cost = (5 + 2 * yearsOwned)% of original purchase price.
  */

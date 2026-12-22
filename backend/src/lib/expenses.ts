@@ -11,6 +11,7 @@ import {
   calculateTaxes,
   calculateTaxPreparationFee,
   applyLoanInterest,
+  applyCharityTaxCredit,
   type TaxBracket,
 } from './financials';
 import { calculateAnnualVehicleCosts, type VehicleRow } from './vehicles';
@@ -36,6 +37,7 @@ export interface SpouseExpenseData {
 
 /** Minimal player shape the expense engine needs (structurally compatible with the route FullPlayer). */
 export interface PlayerForExpenses {
+  id?: string;
   age: number;
   projectedIncome: number;
   unpaidLeavePayReduction?: number;
@@ -51,6 +53,7 @@ export interface PlayerForExpenses {
   employments: Array<{ job: any }>;
   educations: Array<{
     isPartTime: boolean;
+    scholarships?: unknown;
     program: { tuitionFullTime: number; tuitionPartTime: number | null };
   }>;
   housingOwnerships: Array<{
@@ -196,15 +199,16 @@ async function calculatePendingRetirementWithdrawalPenalty(playerId: string, cur
   return penalties._sum.amount ?? 0;
 }
 
-function calculateTuition(player: PlayerForExpenses): number {
-  let total = 0;
-  for (const edu of player.educations) {
-    const program = edu.program;
-    total += edu.isPartTime
-      ? (program.tuitionPartTime ?? program.tuitionFullTime * 0.5)
-      : program.tuitionFullTime;
-  }
-  return total;
+export function applyScholarshipsToTuition(edu: PlayerForExpenses['educations'][number], year: number) {
+  let tuition = edu.isPartTime
+    ? (edu.program.tuitionPartTime ?? edu.program.tuitionFullTime * 0.5) : edu.program.tuitionFullTime;
+  const awards = Array.isArray(edu.scholarships) ? edu.scholarships as { year: number; amount: number }[] : [];
+  const scholarships = awards.map((award) => {
+    const applied = award.year <= year ? Math.min(tuition, award.amount) : 0;
+    tuition -= applied;
+    return { ...award, amount: award.amount - applied };
+  });
+  return { tuition, scholarships };
 }
 
 async function calculateSpouseTuition(spouse: SpouseExpenseData): Promise<number> {
@@ -242,6 +246,9 @@ export interface MandatoryExpensesResult {
   spouseVehicleCosts: number;
   spouseCprRenewal: number;
   taxPrepFee: number;
+  taxBeforeCredit: number;
+  charityDonations: number;
+  charityTaxCredit: number;
   taxes: number;
   retirementWithdrawalPenalty: number;
   loanMinPayments: number;
@@ -317,7 +324,7 @@ export async function calculateMandatoryExpenses(
   const spouseCount = player.maritalStatus === 'married' ? 1 : 0;
   const miscellaneous = Math.round((1 + spouseCount) * 1200 * generalMult);
   const chronicConditions = Math.round(calculateChronicConditionCosts(player, healthcareMult));
-  const tuition = calculateTuition(player);
+  const tuition = player.educations.reduce((sum, edu) => sum + applyScholarshipsToTuition(edu, session.currentYear).tuition, 0);
 
   let spouseTuition = 0;
   if (player.maritalStatus === 'married') {
@@ -337,9 +344,17 @@ export async function calculateMandatoryExpenses(
   }
 
   const taxBrackets = (session.taxBrackets as TaxBracket[]) ?? [];
-  const income = getTaxableIncome(player);
+  const actionHistory = player.id ? await prisma.actionHistory.findMany({
+    where: { playerId: player.id, year: session.currentYear },
+    select: { taxableIncome: true, totalCost: true, action: { select: { name: true } } },
+  }) : [];
+  const actionIncome = actionHistory.reduce((sum, row) => sum + row.taxableIncome, 0);
+  const charityDonations = actionHistory.reduce((sum, row) =>
+    sum + (row.action.name === 'Donate to Charity' ? row.totalCost : 0), 0);
+  const income = Math.max(0, getTaxableIncome(player) + actionIncome);
   const filingStatus = player.maritalStatus === 'married' ? 'married' : 'single';
-  const taxes = calculateTaxes({ income, filingStatus, taxBrackets }).totalTax;
+  const taxBeforeCredit = calculateTaxes({ income, filingStatus, taxBrackets }).totalTax;
+  const { charityTaxCredit, taxes } = applyCharityTaxCredit(taxBeforeCredit, charityDonations);
 
   const taxPrepFee =
     Math.round(calculateTaxPreparationFee({
@@ -413,6 +428,9 @@ export async function calculateMandatoryExpenses(
     spouseTuition,
     spouseCprRenewal,
     taxPrepFee,
+    taxBeforeCredit,
+    charityDonations,
+    charityTaxCredit,
     taxes,
     retirementWithdrawalPenalty,
     loanMinPayments,
@@ -434,6 +452,9 @@ export async function calculateMandatoryExpenses(
     spouseVehicleCosts,
     spouseCprRenewal,
     taxPrepFee,
+    taxBeforeCredit,
+    charityDonations,
+    charityTaxCredit,
     taxes,
     retirementWithdrawalPenalty,
     loanMinPayments,

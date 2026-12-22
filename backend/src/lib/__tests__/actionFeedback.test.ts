@@ -8,10 +8,11 @@ const player: PlayerForEligibility = { age: 20, health: 100, skills: {}, traits:
 
 describe('action rules and prices', () => {
   it('quotes flat, per-block, skill-tier, and job-based pay', () => {
-    expect(actionPay({ incomePerBlock: 150 }, {}, [])).toEqual({ flat: 0, perBlock: 150 });
-    expect(actionPay({ income: 400 }, {}, [])).toEqual({ flat: 400, perBlock: 0 });
-    expect(actionPay({ incomePerBlock: { skill31to50: 300 } }, { math: 40 }, []).perBlock).toBe(300);
-    expect(actionPay({ teacherIncome: 20000, professorIncome: 30000 }, {}, ['Professor']).flat).toBe(30000);
+    expect(actionPay({ incomePerBlock: 150 }, {}, {}, [])).toEqual({ flat: 0, perBlock: 150 });
+    expect(actionPay({ income: 400 }, {}, {}, [])).toEqual({ flat: 400, perBlock: 0 });
+    expect(actionPay({ incomePerBlock: { skill31to50: 300 } }, { math: 40 }, {}, []).perBlock).toBe(300);
+    expect(actionPay({ teacherIncome: 20000, professorIncome: 30000 }, {}, {}, ['Professor']).flat).toBe(30000);
+    expect(actionPay({ salaryFormula: { inputs: ['writing', 'creativity'], tiers: [{ max: 149, income: 25000 }, { min: 150, income: 50000 }] } }, { writing: 80 }, { creativity: 70 }, []).flat).toBe(50000);
   });
   it('requires eligible teaching enrollment, not merely active enrollment', () => {
     const enrollment = { programType: 'credential', programName: 'Teaching Credential', isActive: true, graduated: false };

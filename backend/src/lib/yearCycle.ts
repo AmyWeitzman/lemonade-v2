@@ -25,8 +25,10 @@ import {
 import {
   calculateMarriageCompatibility,
   applyMarriageTraitGains,
+  marriageCompatibilityLowFactors,
   type MarriageCompatibilityRecord,
 } from './relationships';
+import { evaluateCompatibilityWarning } from './compatibilityWarnings';
 import { calculatePetLemons } from './pets';
 import { settleYearEndPitcher, recalculatePitcherGoal } from './pitcher';
 import { calculatePTOAccrual } from './pto';
@@ -44,10 +46,15 @@ import {
 } from './healthStress';
 import type { ParentContributions } from './playerInit';
 import { getMandatoryExpensesTotal } from './expenses';
+import { academicBlockTarget } from './academicActions';
+import { rewardCompletedAdoption } from './goodDeeds';
+import { generateChildAge } from './relationships';
 import { checkJobHealthRequirement } from './jobs';
 import { annualEmploymentPay } from './actionTime';
 import { finalizeScheduledDivorce } from './divorce';
+import { finalizePendingMarriage } from './pendingMarriage';
 import { COUCH_STRESS } from './housingRules';
+import { annualSolarLemons } from './housing';
 import { FAMILY_MEMBER_COST_FORMULAS } from './actionGuidanceRules';
 import { rollBirths } from './expectedBirths';
 
@@ -250,7 +257,7 @@ export async function checkAdoptionAvailability(sessionId: string, io?: IO): Pro
     where: {
       status: 'pending',
       availableYear: { lte: session.currentYear },
-      player: { gameSessionId: sessionId },
+      player: { gameSessionId: sessionId, isAlive: true },
     },
     include: { player: true },
   });
@@ -330,6 +337,12 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
 
   // 4. Process each player
   for (const player of players) {
+    const newlywed = player.pendingMarriage ? await finalizePendingMarriage(player.id) : null;
+    if (newlywed) {
+      Object.assign(player, newlywed);
+      await sendNotification(player.id, { type: 'success', category: 'family', title: 'Congratulations on Your Marriage!',
+        message: 'Your wedding took place. You and your spouse now share your household finances.' }, io);
+    }
     const divorce = await finalizeScheduledDivorce(player, session.currentYear + 1);
     if (divorce) {
       Object.assign(player, divorce.state);
@@ -689,7 +702,8 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
 
     for (const employment of player.employments) {
       const job = employment.job;
-      const raiseSchedule = job.raiseSchedule as Array<{ years: number; percentage: number }>;
+      const raiseSchedule = Array.isArray(job.raiseSchedule)
+        ? job.raiseSchedule as Array<{ years: number; percentage: number }> : [];
       const org = traits.organization ?? 0;
       const comm = traits.communication ?? 0;
 
@@ -799,7 +813,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
     let internshipPayDeduction = 0;
     if (didInternship && player.employments.length > 0) {
       for (const employment of player.employments) {
-        const normalSalary = employment.currentSalary;
+        const normalSalary = annualEmploymentPay(employment.currentSalary, employment.isPartTime, employment.isSeasonal);
         const reducedSalary = calculateInternshipJobPayReduction(normalSalary);
         internshipPayDeduction += normalSalary - reducedSalary;
       }
@@ -810,18 +824,25 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
     const newTraits = { ...traits };
 
     for (const employment of player.employments) {
-      const annualGains = employment.job.annualGains as {
+      const annualGains = (employment.job.annualGains ?? {}) as {
         skills?: Record<string, number>;
         traits?: Record<string, number>;
+        [key: string]: unknown;
       };
+      const gainMultiplier = annualEmploymentPay(1, employment.isPartTime, employment.isSeasonal);
+      for (const [key, gain] of Object.entries(annualGains)) {
+        if (typeof gain !== 'number') continue;
+        const attributes = key in newSkills ? newSkills : newTraits;
+        if (key in attributes) attributes[key] = Math.min(100, attributes[key] + gain * gainMultiplier);
+      }
       if (annualGains.skills) {
         for (const [skill, gain] of Object.entries(annualGains.skills)) {
-          newSkills[skill] = Math.min(100, (newSkills[skill] ?? 0) + gain);
+          newSkills[skill] = Math.min(100, (newSkills[skill] ?? 0) + gain * gainMultiplier);
         }
       }
       if (annualGains.traits) {
         for (const [trait, gain] of Object.entries(annualGains.traits)) {
-          newTraits[trait] = Math.min(100, (newTraits[trait] ?? 0) + gain);
+          newTraits[trait] = Math.min(100, (newTraits[trait] ?? 0) + gain * gainMultiplier);
         }
       }
     }
@@ -836,31 +857,34 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
       clearScholarships: boolean;
     }> = [];
 
+    const academicHistory = player.educations.length ? await prisma.actionHistory.findMany({
+      where: { playerId: player.id, year: session.currentYear },
+      select: { totalTimeBlocks: true, action: { select: { category: true } } },
+    }) : [];
+    const academicBlocks = academicHistory.reduce((sum, row) => sum +
+      (Array.isArray(row.action.category) && row.action.category.includes('schoolwork') ? row.totalTimeBlocks : 0), 0);
     for (const edu of player.educations) {
       const program = edu.program as unknown as EduProgramRow;
       const credits = edu.creditsCompleted as { generalEducation: number; field: number; major: number };
 
       // Grant annual skill/trait gains
+      const target = academicBlockTarget(program.type, edu.isPartTime, newTraits.perseverance ?? 0, newTraits.organization ?? 0);
+      const progress = Math.min(1, academicBlocks / target);
       const gains = calculateAnnualSkillGains(program, edu.isPartTime);
       for (const [skill, gain] of Object.entries(gains)) {
         if (skill in newSkills) {
-          newSkills[skill] = Math.min(100, (newSkills[skill] ?? 0) + gain);
+          newSkills[skill] = Math.min(100, (newSkills[skill] ?? 0) + gain * progress);
         } else {
-          newTraits[skill] = Math.min(100, (newTraits[skill] ?? 0) + gain);
+          newTraits[skill] = Math.min(100, (newTraits[skill] ?? 0) + gain * progress);
         }
       }
 
-      // Advance credits: each year of enrollment earns 1 credit in the next unfilled category
-      // Order: gen ed → field → major
-      let newCredits = { ...credits };
-      const required = program.totalCredits;
-
-      if (newCredits.generalEducation < required.generalEducation) {
-        newCredits.generalEducation += 1;
-      } else if (newCredits.field < required.field) {
-        newCredits.field += 1;
-      } else if (newCredits.major < required.major) {
-        newCredits.major += 1;
+      const newCredits = { ...credits };
+      let credit = progress * (edu.isPartTime ? 0.5 : 1);
+      for (const key of ['generalEducation', 'field', 'major'] as const) {
+        const earned = Math.min(credit, Math.max(0, program.totalCredits[key] - newCredits[key]));
+        newCredits[key] += earned;
+        credit -= earned;
       }
 
       // Check graduation
@@ -879,16 +903,12 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
         // Grant certifications from graduation using structured cert system
         if (program.grantsOnGraduation && program.grantsOnGraduation.length > 0) {
           const { autoGrantFromEducation } = await import('./certifications');
-          const updatedCerts = autoGrantFromEducation(
-            player,
+          updatedCertifications = autoGrantFromEducation(
+            { certifications: updatedCertifications },
             program.name,
             program.grantsOnGraduation,
             session.currentYear + 1,
           );
-          await prisma.player.update({
-            where: { id: player.id },
-            data: { certifications: updatedCerts as unknown as Prisma.InputJsonValue },
-          });
         }
 
         await sendNotification(
@@ -956,27 +976,31 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
       petUpdates.push({ id: pet.id, age: newPetAge, isAlive });
     }
 
-    // Grant annual lemons for pet ownership (2 lemons per alive pet after death rolls)
+    // Grant annual lemons for pet ownership and home solar panels.
     const alivePetsAfterRolls = petUpdates.filter((p) => p.isAlive).length;
     const petLemons = calculatePetLemons(alivePetsAfterRolls);
+    const improvements = Array.isArray(activeHousingRecord?.improvements)
+      ? activeHousingRecord.improvements as { type: string }[] : [];
+    const solarLemons = annualSolarLemons(improvements);
+    const annualLemons = petLemons + solarLemons;
 
-    if (petLemons > 0) {
+    if (annualLemons > 0) {
       const sessionForPitcher = await prisma.gameSession.findUnique({
         where: { id: sessionId },
         select: { pitcherCurrentLemons: true, pitcherContributionsByPlayer: true },
       });
       if (sessionForPitcher) {
         const contributions = (sessionForPitcher.pitcherContributionsByPlayer ?? {}) as Record<string, number>;
-        contributions[player.id] = (contributions[player.id] ?? 0) + petLemons;
+        contributions[player.id] = (contributions[player.id] ?? 0) + annualLemons;
         await prisma.$transaction([
           prisma.player.update({
             where: { id: player.id },
-            data: { totalLemonsEarned: { increment: petLemons } },
+            data: { totalLemonsEarned: { increment: annualLemons } },
           }),
           prisma.gameSession.update({
             where: { id: sessionId },
             data: {
-              pitcherCurrentLemons: { increment: petLemons },
+              pitcherCurrentLemons: { increment: annualLemons },
               pitcherContributionsByPlayer: contributions,
             },
           }),
@@ -1014,6 +1038,8 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
       }
     }
 
+    let spouseFiledForDivorce = false;
+
     // i. Annual marriage compatibility + trait gains (married players only)
     if (player.maritalStatus === 'married') {
       const compat = await prisma.marriageCompatibility.findUnique({
@@ -1046,8 +1072,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
         const newFamilyActionHistory = [...familyActionHistory, familyActionCount].slice(-2);
 
         const hasKidsUnder18 = player.children.some((c) => c.age < 18);
-
-        const compatScore = calculateMarriageCompatibility({
+        const compatibilityInput = {
           year: session.currentYear,
           debtStressHistory: newDebtStressHistory,
           familyActionHistory: newFamilyActionHistory,
@@ -1057,10 +1082,21 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
           patience: newTraits.patience ?? 0,
           stressTolerance: newTraits.stressTolerance ?? 0,
           communication: newTraits.communication ?? 0,
-        });
+        };
+        const compatScore = calculateMarriageCompatibility(compatibilityInput);
+        const lowFactors = marriageCompatibilityLowFactors(compatibilityInput);
 
         const yearlyScores = (compat.yearlyScores as Record<number, number>) ?? {};
         yearlyScores[session.currentYear] = compatScore;
+        const previousScore = yearlyScores[session.currentYear - 1];
+        const warning = player.divorceEffectiveYear !== null
+          ? { action: 'none' as const, deadlineYear: compat.divorceWarningDeadlineYear }
+          : evaluateCompatibilityWarning({
+              currentScore: compatScore,
+              previousScore: typeof previousScore === 'number' ? previousScore : null,
+              currentYear: session.currentYear,
+              warningDeadlineYear: compat.divorceWarningDeadlineYear,
+            });
 
         // Apply annual trait gains from marriage
         const compatRecord: MarriageCompatibilityRecord = {
@@ -1100,8 +1136,40 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
             communicationGained: traitGainResult.updatedCompat.communicationGained,
             compassionGained: traitGainResult.updatedCompat.compassionGained,
             patienceGained: traitGainResult.updatedCompat.patienceGained,
+            divorceWarningDeadlineYear: warning.deadlineYear,
+            lastScoreLowFactors: lowFactors as unknown as Prisma.InputJsonValue,
           },
         });
+
+        if (warning.action === 'warn') {
+          await sendNotification(player.id, {
+            type: 'warning',
+            category: 'family',
+            title: 'Your Spouse Is Unhappy',
+            message: 'Your spouse has told you they are unhappy and are thinking about divorce. You have two years to improve your relationship. If things do not improve, they may file for divorce.',
+            persistent: true,
+            actionRequired: true,
+            actionUrl: '/actions',
+          }, io);
+        } else if (warning.action === 'clear') {
+          await sendNotification(player.id, {
+            type: 'success',
+            category: 'family',
+            title: 'Your Marriage Is Stronger',
+            message: 'Your spouse no longer feels that divorce is the answer. Keep investing in your relationship.',
+          }, io);
+        } else if (warning.action === 'file') {
+          spouseFiledForDivorce = true;
+          await sendNotification(player.id, {
+            type: 'error',
+            category: 'family',
+            title: 'Your Spouse Filed for Divorce',
+            message: 'Your relationship did not improve enough. Your spouse has filed for divorce, which will be finalized next year.',
+            persistent: true,
+            actionRequired: true,
+            actionUrl: '/finances',
+          }, io);
+        }
       }
     }
 
@@ -1132,6 +1200,9 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
             : {}),
           yearComplete: false,
           unpaidLeavePayReduction: 0,
+          ...(spouseFiledForDivorce
+            ? { divorceEffectiveYear: session.currentYear + 1 }
+            : {}),
           projectedIncome: employmentUpdates.reduce((sum, update) => {
             const employment = player.employments.find((e) => e.id === update.id);
             return update.isActive && employment
@@ -1286,9 +1357,6 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
     taxBrackets = shiftTaxBrackets(taxBrackets);
   }
 
-  // 7. Check adoption availability
-  await checkAdoptionAvailability(sessionId, io);
-
   // Publish the year and its pending walkthroughs together. The deal can then
   // be retried independently without repeating aging, inflation, or settlement.
   const pitcher = await prisma.$transaction(async (tx) => {
@@ -1303,6 +1371,21 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
     await tx.gameSession.update({
       where: { id: sessionId }, data: { pitcherYearlyGoal: living.reduce((sum, p) => sum + lemonsForAge(p.age), 0) },
     });
+    const accepted = await tx.adoptionApplication.findMany({ where: { status: 'accepted', availableYear: { lte: nextYear },
+      player: { gameSessionId: sessionId, isAlive: true } } });
+    if (accepted.length) {
+      const action = await tx.action.findUniqueOrThrow({ where: { name: 'Apply to Adopt Child' }, select: { id: true } });
+      for (const application of accepted) {
+        const playerId = application.playerId;
+        const childAge = generateChildAge('0-2');
+        await tx.adoptionApplication.update({ where: { id: application.id }, data: { status: 'completed', completedYear: nextYear } });
+        await tx.child.create({ data: { playerId, age: childAge, isAdopted: true } });
+        await tx.actionHistory.create({ data: { playerId, actionId: action.id, year: nextYear, totalTimeBlocks: 2, activityBlocks: 2 } });
+        await rewardCompletedAdoption(tx, sessionId, playerId, childAge);
+        await tx.notification.create({ data: { playerId, type: 'success', category: 'family', title: 'Adoption complete',
+          message: `You adopted a child aged ${childAge}. Two activity blocks were used this year.` } });
+      }
+    }
     if (living.length) await tx.notification.createMany({ data: living.map(({ id }) => ({
       playerId: id, category: YEAR_OPENING_PENDING, type: 'info', title: 'Birthday walkthrough',
       message: String(nextYear), actionUrl: openingStartedAt.toISOString(), dismissedAt: new Date(), dismissible: false,
@@ -1311,6 +1394,7 @@ async function advanceYear(sessionId: string, io: IO): Promise<void> {
   });
   pitcher.broadcast?.();
   if (pitcher.outcome === 'ended') return;
+  await checkAdoptionAvailability(sessionId, io);
   try {
     await finishPendingYearOpening(io, sessionId, nextYear);
   } catch (err) {

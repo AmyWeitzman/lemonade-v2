@@ -35,7 +35,7 @@ export const CATEGORY_LABEL_TO_SLUG: Record<string, string> = {
   'Luxury':                  'luxury',
   'Home & Auto':             'home-auto',
   'Community':               'community',
-  'Skill/Trait Development': 'skill-trait',
+  'Skill/Trait Development': 'skill-development',
   'Other':                   'other',
 };
 
